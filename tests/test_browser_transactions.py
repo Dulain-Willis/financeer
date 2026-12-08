@@ -63,7 +63,8 @@ def test_failed_refresh_shows_a_message(live_server, page, screenshot, fake_plai
 
     fake_plaid.fail_next_sync("ITEM_LOGIN_REQUIRED")
     page.get_by_role("button", name="Refresh now").click()
-    expect(page.get_by_role("alert")).to_contain_text("The last sync failed.")
-    expect(page.get_by_role("alert")).to_contain_text("Your bank login has expired")
+    sync_error = page.get_by_role("alert").filter(has_text="The last sync failed.")
+    expect(sync_error).to_contain_text("Your bank login has expired")
+    expect(page.locator("#reconnect-banner")).to_contain_text("Reconnect your bank")
     expect(page.locator("tr.tx-row")).to_have_count(4)
     screenshot("failed")

@@ -24,5 +24,6 @@ def test_defaults_without_a_dotenv_file(tmp_path):
 
     assert config.plaid_env == "production"
     assert config.plaid_access_token == ""
+    assert config.plaid_redirect_uri == ""
     assert config.data_dir.name == "data"
     assert config.db_path.parent == config.data_dir

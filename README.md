@@ -21,7 +21,17 @@ keys.
    with Plaid's test bank first.
 3. If you already have a Plaid access token for your bank, put it in
    `PLAID_ACCESS_TOKEN`; that reuses the connection instead of making a new
-   one.
+   one. A token in the environment always wins over one stored by the app.
+4. Otherwise open Settings and press **Connect a bank**. Plaid Link opens in
+   the browser; after you sign in to your bank, the app stores the access token
+   in its database. A new connection uses one of Plaid's limited connection
+   slots, which are never given back, so once connected the app hides Connect
+   and puts a new connection behind a warning. When the bank login expires, a
+   **Reconnect** banner signs you in again on the same connection (no new slot).
+5. Banks that sign in with OAuth (Truist, for example) need a redirect URI: set
+   `PLAID_REDIRECT_URI` to the app's HTTPS address plus `/oauth-return`
+   (e.g. `https://<machine>.<tailnet>.ts.net/oauth-return`) and add the same
+   address under Allowed redirect URIs in the Plaid dashboard.
 
 `.env` is git-ignored and is never copied into the Docker image. Never commit
 it or paste its values anywhere.
@@ -85,6 +95,7 @@ that are not already set:
 | `PLAID_CLIENT_ID`, `PLAID_SECRET` | | Your Plaid keys |
 | `PLAID_ACCESS_TOKEN` | | An existing Plaid connection's token (optional) |
 | `PLAID_ENV` | `production` | `production` or `sandbox` |
+| `PLAID_REDIRECT_URI` | | `https://<app address>/oauth-return`, for banks that sign in with OAuth (optional) |
 | `FINANCEER_DATA_DIR` | `data` | Folder for the SQLite database (git-ignored). Always `/data` in Docker |
 | `FINANCEER_HOST`, `FINANCEER_PORT` | `127.0.0.1`, `8000` | Where the app listens. In Docker, `FINANCEER_PORT` is the host port |
 | `FINANCEER_UID`, `FINANCEER_GID` | `1000` | Docker only: the user the container runs as |
@@ -97,8 +108,10 @@ that are not already set:
       db.py             SQLite connection and migrations
       migrations/       schema changes as numbered plain-SQL files (0001_*.sql, 0002_*.sql, ...)
       plaid_adapter.py  the only code that talks to Plaid
+      connection.py     the bank connection: which token is in effect, Connect, slots, Reconnect
       templates/        Jinja2 pages; base.html holds the navigation
       static/app.css    the app's own CSS on top of Bootstrap
+      static/connect.js Plaid Link in the browser (Connect and Reconnect buttons)
     tests/
       conftest.py       fixtures: temp database, fake Plaid, HTTP client, live server, browser
       fakes.py          the fake Plaid adapter

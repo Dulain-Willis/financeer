@@ -170,3 +170,14 @@ def test_a_backup_restored_over_the_database_brings_its_data_back(
     with TestClient(restarted) as client:
         assert client.get("/").status_code == 200
         assert listed(client) == ["tx-cafe"]
+
+
+def test_daily_sync_uses_a_token_stored_by_connect(db_path, fake_plaid, clock):
+    app = create_app(db_path=db_path, plaid=fake_plaid, access_token="",
+                     clock=clock, daily_jobs_every=CHECK_EVERY)
+    with TestClient(app) as client:
+        client.post("/connect/link-token", json={"mode": "new"})
+        client.post("/connect/exchange", json={"public_token": fake_plaid.next_public_token()})
+
+        wait_until(lambda: len(fake_plaid.sync_calls) == 1)
+        assert fake_plaid.sync_calls[0][0] == fake_plaid.issued_access_tokens[0]

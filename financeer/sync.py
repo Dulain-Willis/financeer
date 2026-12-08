@@ -16,8 +16,9 @@ from datetime import datetime
 
 import httpx
 
+from financeer import connection
 from financeer.matching import matching_key
-from financeer.plaid_adapter import PlaidAdapter, PlaidError, PlaidTransaction
+from financeer.plaid_adapter import LOGIN_REQUIRED, PlaidAdapter, PlaidError, PlaidTransaction
 
 
 @dataclass
@@ -35,6 +36,8 @@ def sync(conn: sqlite3.Connection, plaid: PlaidAdapter, access_token: str, now: 
     try:
         changes = plaid.sync_transactions(access_token, cursor)
     except PlaidError as error:
+        if error.error_code == LOGIN_REQUIRED:
+            connection.mark_login_required(conn, True)  # shows the Reconnect banner
         return _failed(conn, plaid_error_message(error))
     except httpx.HTTPError:
         return _failed(conn, "Could not reach Plaid. Check the internet connection and try again.")
@@ -45,7 +48,8 @@ def sync(conn: sqlite3.Connection, plaid: PlaidAdapter, access_token: str, now: 
         for plaid_id in changes.removed:
             conn.execute("DELETE FROM transactions WHERE plaid_id = ?", (plaid_id,))
         conn.execute(
-            "UPDATE connection SET sync_cursor = ?, last_synced_at = ?, last_sync_error = NULL",
+            "UPDATE connection SET sync_cursor = ?, last_synced_at = ?, last_sync_error = NULL, "
+            "login_required = 0",
             # An empty cursor means Plaid isn't ready yet: keep the one we have.
             (changes.next_cursor or cursor, now.isoformat(timespec="seconds")),
         )
@@ -54,7 +58,7 @@ def sync(conn: sqlite3.Connection, plaid: PlaidAdapter, access_token: str, now: 
 
 
 def plaid_error_message(error: PlaidError) -> str:
-    if error.error_code == "ITEM_LOGIN_REQUIRED":
+    if error.error_code == LOGIN_REQUIRED:
         return "Your bank login has expired. Reconnect the bank in Settings, then sync again."
     if error.error_code in ("INSTITUTION_DOWN", "INSTITUTION_NOT_RESPONDING"):
         return "The bank is not responding right now. Try again later."

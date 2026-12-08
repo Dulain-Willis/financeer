@@ -12,6 +12,11 @@ syncs through the app:
     fake_plaid.add("tx-p", date=..., amount=..., name=..., pending=True)
     fake_plaid.post("tx-p", "tx-posted", amount=...)  # pending -> posted
     fake_plaid.fail_next_sync("ITEM_LOGIN_REQUIRED")
+    fake_plaid.expire_login()        # every call fails with ITEM_LOGIN_REQUIRED ...
+    fake_plaid.fix_login()           # ... until the owner signs in again (update mode)
+
+Connecting: `next_public_token()` is what Plaid Link would hand the browser;
+exchanging it issues a new fake access token (`issued_access_tokens`).
 
 Amounts use Plaid's sign: positive = money out, negative = money in. Each
 event is logged; a sync returns the events after the given cursor, as Plaid
@@ -22,7 +27,8 @@ import json
 
 import httpx
 
-from financeer.plaid_adapter import PlaidError, TransactionChanges, decode_json, parse_transaction
+from financeer.plaid_adapter import (LOGIN_REQUIRED, PlaidError, PlaidItem, TransactionChanges,
+                                     decode_json, parse_transaction)
 
 
 def plaid_transaction(transaction_id, *, date, amount, name, merchant_name=None,
@@ -55,6 +61,11 @@ class FakePlaid:
         self.events: list[tuple[str, dict]] = []  # ("added" | "modified" | "removed", transaction)
         self.failure: Exception | None = None
         self.sync_calls: list[tuple[str, str]] = []  # (access_token, cursor) per call
+        self.login_expired = False
+        self.institution_name = "Fake Bank"
+        self.link_token_calls: list[dict] = []  # {"access_token": ..., "redirect_uri": ...}
+        self.public_tokens: list[str] = []  # handed out by (fake) Plaid Link, not yet exchanged
+        self.issued_access_tokens: list[str] = []
 
     # --- arranging the bank ---------------------------------------------
 
@@ -89,10 +100,43 @@ class FakePlaid:
         else:
             self.failure = PlaidError(error_code, "ITEM_ERROR", "fake failure")
 
+    def expire_login(self) -> None:
+        """The bank login expires: Plaid reports ITEM_LOGIN_REQUIRED until fixed."""
+        self.login_expired = True
+
+    def fix_login(self) -> None:
+        """The owner signed in again through Plaid Link in update mode."""
+        self.login_expired = False
+
+    def next_public_token(self) -> str:
+        """What Plaid Link gives the browser after the owner signs in to a bank."""
+        token = f"public-fake-{len(self.public_tokens) + 1}"
+        self.public_tokens.append(token)
+        return token
+
     # --- the PlaidAdapter interface --------------------------------------
+
+    def create_link_token(self, access_token: str | None = None, redirect_uri: str | None = None) -> str:
+        self.link_token_calls.append({"access_token": access_token, "redirect_uri": redirect_uri})
+        mode = "update" if access_token else "new"
+        return f"link-fake-{mode}-{len(self.link_token_calls)}"
+
+    def exchange_public_token(self, public_token: str) -> str:
+        if public_token not in self.public_tokens:
+            raise PlaidError("INVALID_PUBLIC_TOKEN", "INVALID_INPUT", "fake: unknown public token")
+        self.public_tokens.remove(public_token)
+        token = f"access-fake-issued-{len(self.issued_access_tokens) + 1}"
+        self.issued_access_tokens.append(token)
+        return token
+
+    def get_item(self, access_token: str) -> PlaidItem:
+        return PlaidItem(institution_name=self.institution_name,
+                         error_code=LOGIN_REQUIRED if self.login_expired else None)
 
     def sync_transactions(self, access_token: str, cursor: str) -> TransactionChanges:
         self.sync_calls.append((access_token, cursor))
+        if self.login_expired:
+            raise PlaidError(LOGIN_REQUIRED, "ITEM_ERROR", "fake: login expired")
         if self.failure:
             failure, self.failure = self.failure, None
             raise failure

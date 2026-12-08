@@ -16,7 +16,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
-from financeer import backup, db, sync
+from financeer import backup, connection, db, sync
 from financeer.plaid_adapter import PlaidAdapter
 
 log = logging.getLogger(__name__)
@@ -24,11 +24,13 @@ log = logging.getLogger(__name__)
 
 class DailyJobs:
     def __init__(self, db_path: Path, backups_dir: Path, plaid: PlaidAdapter,
-                 access_token: str, clock: Callable[[], datetime]):
+                 env_token: str, clock: Callable[[], datetime]):
+        """`env_token` is the environment's access token ("" if none); the token
+        in effect is decided by the Connection module at each run."""
         self.db_path = db_path
         self.backups_dir = backups_dir
         self.plaid = plaid
-        self.access_token = access_token
+        self.env_token = env_token
         self.clock = clock
         self.sync_tried_on: date | None = None
 
@@ -39,14 +41,16 @@ class DailyJobs:
         if self._sync_due(today):
             self.sync_tried_on = today
             with closing(db.connect(self.db_path)) as conn:
-                sync.sync(conn, self.plaid, self.access_token, now)
+                sync.sync(conn, self.plaid, connection.access_token(conn, self.env_token), now)
         if not backup.backed_up_on(self.backups_dir, today):
             backup.back_up(self.db_path, self.backups_dir, today)
 
     def _sync_due(self, today: date) -> bool:
-        if not self.access_token or self.sync_tried_on == today:
+        if self.sync_tried_on == today:
             return False
         with closing(db.connect(self.db_path)) as conn:
+            if not connection.access_token(conn, self.env_token):
+                return False
             last = conn.execute("SELECT last_synced_at FROM connection").fetchone()["last_synced_at"]
         return last is None or datetime.fromisoformat(last).date() < today
 
