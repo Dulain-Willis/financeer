@@ -6,7 +6,8 @@ need Docker. They run only when FINANCEER_DOCKER_TESTS=1 is set:
     FINANCEER_DOCKER_TESTS=1 uv run pytest tests/test_docker.py
 
 Each run works on a copy of the project in a temporary folder, with a fake
-environment file and its own `data/` folder, never the real ones.
+environment file and no `data/` folder (the container creates it), never the
+real ones.
 """
 import os
 import shutil
@@ -85,7 +86,6 @@ def project(tmp_path):
         f"FINANCEER_UID={os.getuid()}\n"
         f"FINANCEER_GID={os.getgid()}\n"
     )
-    (folder / "data").mkdir()
     project = ComposeProject(folder, port)
     yield project
     project.compose("down", "--rmi", "local")
@@ -105,7 +105,12 @@ def test_container_serves_the_app(project, page, screenshot):
 
 def test_database_lives_in_the_mounted_folder_and_survives_recreating_the_container(project):
     project.up()
-    assert (project.folder / "data" / "financeer.db").is_file()
+    data = project.folder / "data"
+    assert (data / "financeer.db").is_file()
+    # Created by the container, but the folder and the app's database belong
+    # to the user it runs the app as (not root).
+    for path in (data, data / "financeer.db"):
+        assert (path.stat().st_uid, path.stat().st_gid) == (os.getuid(), os.getgid())
     project.python(
         "import sqlite3; c = sqlite3.connect('/data/financeer.db');"
         "c.execute('CREATE TABLE marker (note TEXT)');"

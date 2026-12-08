@@ -25,8 +25,10 @@ ENV PATH="/app/.venv/bin:$PATH" \
     FINANCEER_PORT=8000 \
     FINANCEER_DATA_DIR=/data
 
-RUN mkdir /data && chown 1000:1000 /data
-USER 1000:1000
+# The entrypoint creates /data if needed, hands it to FINANCEER_UID:GID
+# (default 1000:1000) and drops to that user before starting the app.
+COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 8000
+ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["financeer"]
