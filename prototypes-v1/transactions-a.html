@@ -1,0 +1,15 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Transactions A - financeer prototype</title><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet"><link href="assets/app.css" rel="stylesheet"></head><body><div id="nav"></div><main class="container-fluid px-4 py-4" id="app"></main><script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script><script src="assets/app.js"></script><script>
+App.page('transactions','transactions-a.html');
+// Variant A: a plain dropdown on every row. Picking a value opens the "Just this one / Also apply" step.
+App.txPage({
+  catCell:function(t){
+    return '<select class="form-select form-select-sm cat-select'+(t.cat?'':' needs')+'" data-id="'+t.id+'">'+(t.cat?'':'<option value="">Choose a category...</option>')+App.optionsHTML(t.cat)+'</select>';
+  },
+  bind:function(tb,render){
+    tb.addEventListener('change',function(e){
+      if(!e.target.classList.contains('cat-select'))return;
+      App.askScope(e.target.dataset.id,e.target.value,{onCancel:render});
+    });
+  }
+});
+</script></body></html>

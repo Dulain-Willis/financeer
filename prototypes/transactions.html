@@ -1,0 +1,67 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Transactions - financeer prototype</title><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet"><link href="assets/app.css" rel="stylesheet"></head><body><div id="nav"></div><main class="container-fluid px-4 py-4" id="app"></main><script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script><script src="assets/app.js"></script><script>
+App.page('transactions','transactions.html');
+// The category on each row is a select-style control. Clicking it opens a searchable popover list.
+var pop=null;
+function closePop(){if(pop){pop.remove();pop=null;}}
+function openPop(btn,render){
+  closePop();
+  var id=btn.dataset.id, groups=App.catGroups();
+  pop=document.createElement('div'); pop.className='cat-pop';
+  var r=btn.getBoundingClientRect(); pop.style.left=Math.max(8,Math.min(r.left+window.scrollX,window.innerWidth-290))+'px'; pop.style.top=(r.bottom+window.scrollY+4)+'px';
+  pop.innerHTML='<input class="form-control form-control-sm mb-1" placeholder="Search... (Enter picks the first)"><div class="list"></div>';
+  pop.addEventListener('click',function(e){e.stopPropagation();});
+  document.body.appendChild(pop);
+  var inp=pop.querySelector('input'), list=pop.querySelector('.list');
+  function draw(){
+    var q=inp.value.toLowerCase().trim(), h='<button type="button" class="item add fw-semibold text-primary">+ Add category</button>', n=0;
+    function item(c,first){return '<button type="button" class="item'+(first?' first':'')+'" data-cat="'+App.esc(c)+'">'+App.esc(c)+'</button>';}
+    groups.forEach(function(g){var m=g.cats.filter(function(c){return c.toLowerCase().indexOf(q)>=0;});if(m.length)h+='<div class="lbl">'+App.esc(g.label)+'</div>'+m.map(function(c){return item(c,n++===0);}).join('');});
+    if(!n)h+='<div class="text-muted small p-2">No match</div>';
+    list.innerHTML=h;
+  }
+  function pick(c){closePop();App.askScope(id,c,{onCancel:render});}
+  function addForm(){
+    var uid='af'+Math.random().toString(36).slice(2,6);
+    pop.innerHTML='<div class="small fw-semibold mb-1">Add category</div>'+
+      '<input class="form-control form-control-sm mb-2 af-name" placeholder="Category name">'+
+      '<div class="mb-2"><div class="form-check form-check-inline"><input class="form-check-input af-type" type="radio" name="'+uid+'" id="'+uid+'s" value="Spending" checked><label class="form-check-label small" for="'+uid+'s">Spending</label></div>'+
+      '<div class="form-check form-check-inline"><input class="form-check-input af-type" type="radio" name="'+uid+'" id="'+uid+'i" value="Income"><label class="form-check-label small" for="'+uid+'i">Income</label></div></div>'+
+      '<div class="af-grp mb-2"><select class="form-select form-select-sm af-group">'+App.groupOptions('')+'</select><input class="form-control form-control-sm mt-1 af-newgroup d-none" placeholder="New group name"></div>'+
+      '<div class="text-danger small af-err mb-1"></div>'+
+      '<div class="d-flex gap-2 justify-content-end"><button type="button" class="btn btn-sm btn-outline-secondary af-back">Back</button><button type="button" class="btn btn-sm btn-primary af-ok">Add and use</button></div>';
+    var nm=pop.querySelector('.af-name'), gs=pop.querySelector('.af-group'), ng=pop.querySelector('.af-newgroup');
+    gs.value='';
+    gs.onchange=function(){ng.classList.toggle('d-none',gs.value!=='__new');if(gs.value==='__new')ng.focus();};
+    pop.querySelectorAll('.af-type').forEach(function(r){r.onchange=function(){pop.querySelector('.af-grp').classList.toggle('d-none',pop.querySelector('.af-type:checked').value==='Income');};});
+    pop.querySelector('.af-back').onclick=function(){pop.onkeydown=null;pop.innerHTML='<input class="form-control form-control-sm mb-1" placeholder="Search... (Enter picks the first)"><div class="list"></div>';inp=pop.querySelector('input');list=pop.querySelector('.list');wire();draw();inp.focus();};
+    function ok(){
+      var name=nm.value.trim(), type=pop.querySelector('.af-type:checked').value, err=pop.querySelector('.af-err'), group=null;
+      if(!name){err.textContent='Enter a name.';return;}
+      if(App.catExists(name)){err.textContent='A category with that name already exists (it may be archived).';return;}
+      if(type==='Spending'){
+        if(gs.value==='__new'){group=ng.value.trim();if(!group){err.textContent='Enter a name for the new group.';return;}}
+        else group=gs.value||null;
+      }
+      App.addCategory(name,type,group); closePop(); App.askScope(id,name,{onCancel:render});
+    }
+    pop.querySelector('.af-ok').onclick=ok;
+    pop.onkeydown=function(e){if(e.key==='Enter'&&e.target.tagName==='INPUT'&&e.target.type==='text'){e.preventDefault();ok();}if(e.key==='Escape')closePop();};
+    nm.focus();
+  }
+  function wire(){
+    inp.oninput=draw;
+    inp.onkeydown=function(e){if(e.key==='Enter'){var f=list.querySelector('.item.first');if(f)pick(f.dataset.cat);}if(e.key==='Escape')closePop();};
+    list.onclick=function(e){var b=e.target.closest('.item');if(!b)return;if(b.classList.contains('add'))addForm();else pick(b.dataset.cat);};
+  }
+  wire(); draw();
+  setTimeout(function(){inp.focus();},0);
+}
+App.txPage({
+  catCell:function(t){return '<button type="button" class="form-select form-select-sm cat-btn'+(t.cat?'':' needs')+'" data-id="'+t.id+'" aria-haspopup="listbox">'+(t.cat?App.esc(t.cat):'Choose a category...')+'</button>';},
+  afterRender:closePop,
+  bind:function(tb,render){
+    tb.addEventListener('click',function(e){var b=e.target.closest('.cat-btn');if(b){e.stopPropagation();openPop(b,render);}});
+    document.addEventListener('click',function(e){if(pop&&!pop.contains(e.target))closePop();});
+  }
+});
+</script></body></html>

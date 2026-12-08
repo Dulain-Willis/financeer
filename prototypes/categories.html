@@ -1,0 +1,101 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Categories - financeer prototype</title><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet"><link href="assets/app.css" rel="stylesheet"></head><body><div id="nav"></div><main class="container-fluid px-4 py-4" id="app"></main><script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script><script src="assets/app.js"></script><script>
+App.page('categories','categories.html');
+// Three tabs. Categories: every category is one row in one table; every cell is editable and saves on change.
+var S=App.state(), root=document.getElementById('app'), showArchived=false;
+root.innerHTML='<div class="d-flex align-items-center gap-3 mb-3"><h1 class="h4 m-0">Categories</h1><span id="saved" class="text-success small"></span></div>'+
+ '<ul class="nav nav-tabs mb-3" role="tablist">'+
+ '<li class="nav-item" role="presentation"><button class="nav-link active" id="tab-cats" data-bs-toggle="tab" data-bs-target="#pane-cats" type="button" role="tab" aria-controls="pane-cats" aria-selected="true">Categories</button></li>'+
+ '<li class="nav-item" role="presentation"><button class="nav-link" id="tab-groups" data-bs-toggle="tab" data-bs-target="#pane-groups" type="button" role="tab" aria-controls="pane-groups" aria-selected="false">Groups</button></li>'+
+ '<li class="nav-item" role="presentation"><button class="nav-link" id="tab-saved" data-bs-toggle="tab" data-bs-target="#pane-saved" type="button" role="tab" aria-controls="pane-saved" aria-selected="false">Saved categorizations</button></li></ul>'+
+ '<div class="tab-content">'+
+ '<div class="tab-pane fade show active" id="pane-cats" role="tabpanel" aria-labelledby="tab-cats"><div style="max-width:1000px"><div class="card"><table class="table align-middle mb-0"><thead><tr><th>Name</th><th>Type</th><th>Category group</th><th style="width:150px">Monthly budget</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>'+
+ '<p class="text-muted small mt-2 mb-1">Changing a Category budget applies from December 2026 onward. Archived categories disappear from dropdowns and future budgets; past transactions and months keep them. A category with no transactions can be deleted instead.</p>'+
+ '<a href="#" id="archToggle" class="small"></a><div id="archList" class="card mt-2 d-none" style="max-width:480px"></div></div></div>'+
+ '<div class="tab-pane fade" id="pane-groups" role="tabpanel" aria-labelledby="tab-groups"><div style="max-width:520px"><div class="card"><ul class="list-group list-group-flush" id="groups"></ul></div>'+
+ '<p class="text-muted small mt-2">Removing a Category group leaves its categories ungrouped. No category or transaction is deleted.</p></div></div>'+
+ '<div class="tab-pane fade" id="pane-saved" role="tabpanel" aria-labelledby="tab-saved"><div style="max-width:1000px"><div class="card"><table class="table align-middle mb-0"><thead><tr><th>Display name</th><th>Matching key</th><th>Category</th><th class="text-end">Matching transactions</th><th></th></tr></thead><tbody id="savedRows"></tbody></table></div>'+
+ '<p class="text-muted small mt-2">Deleting a saved categorization removes only the saved categorization. Transactions keep their categories.</p></div></div></div>';
+function flash(){var s=document.getElementById('saved');s.textContent='Saved';clearTimeout(flash.t);flash.t=setTimeout(function(){s.textContent='';},1500);}
+function groupSel(c){return '<select class="form-select form-select-sm g"'+(c&&c.type==='Income'?' disabled':'')+'>'+App.groupOptions(c&&c.group)+'</select>';}
+function typeSel(c){return '<select class="form-select form-select-sm t"><option'+(c.type==='Spending'?' selected':'')+'>Spending</option><option'+(c.type==='Income'?' selected':'')+'>Income</option></select>';}
+function live(){return S.cats.filter(function(c){return !c.archived;});}
+function order(){var gi=function(c){return c.type==='Income'?-1:(S.groups.indexOf(c.group)<0?99:S.groups.indexOf(c.group));};return live().sort(function(a,b){return gi(a)-gi(b);});}
+// "+ New group" chosen in a dropdown: swap the dropdown for a small name input.
+function newGroupInline(cell,done,cancel){
+  cell.innerHTML='<div class="input-group input-group-sm"><input class="form-control ng" placeholder="New group name"><button type="button" class="btn btn-outline-primary ng-ok">Add</button><button type="button" class="btn btn-outline-secondary ng-x" aria-label="Cancel">&times;</button></div>';
+  var inp=cell.querySelector('.ng'); inp.focus();
+  function ok(){var v=inp.value.trim();if(!v){cancel();return;}if(S.groups.indexOf(v)<0){S.groups.push(v);App.save();}done(v);}
+  cell.querySelector('.ng-ok').onclick=ok; cell.querySelector('.ng-x').onclick=cancel;
+  inp.onkeydown=function(e){if(e.key==='Enter'){e.preventDefault();ok();}if(e.key==='Escape')cancel();};
+}
+function render(){
+  var h=order().map(function(c){
+    var n=App.catTxCount(c.name);
+    return '<tr data-n="'+App.esc(c.name)+'"><td><input class="form-control form-control-sm plain-input n" value="'+App.esc(c.name)+'"></td><td>'+typeSel(c)+'</td><td class="gcell">'+groupSel(c)+'</td>'+
+   '<td>'+(c.type==='Income'?'<span class="text-muted small">not budgeted</span>':'<div class="input-group input-group-sm"><span class="input-group-text">$</span><input type="number" min="0" class="form-control b" value="'+c.budget+'"></div>')+'</td>'+
+   '<td class="text-end text-nowrap">'+(n?'<button class="btn btn-sm btn-outline-secondary arch" title="Hide from dropdowns and future budgets. Past transactions keep it.">Archive</button>':'<button class="btn btn-sm btn-outline-danger del" title="No transactions use this category">Delete</button>')+'</td></tr>';}).join('');
+  h+='<tr class="table-light" id="addRow"><td><input class="form-control form-control-sm" id="newName" placeholder="New category name, press Enter"></td><td><select class="form-select form-select-sm" id="newType"><option>Spending</option><option>Income</option></select></td><td class="gcell"><select class="form-select form-select-sm" id="newGroup">'+App.groupOptions('')+'</select></td><td><div class="input-group input-group-sm"><span class="input-group-text">$</span><input type="number" min="0" class="form-control" id="newBudget" placeholder="0"></div></td><td class="text-end"><button class="btn btn-sm btn-primary" id="addBtn">Add</button></td></tr>';
+  document.getElementById('rows').innerHTML=h;
+  document.querySelectorAll('#rows .del').forEach(function(b){var n=b.closest('tr').dataset.n;App.armDelete(b,function(){App.deleteCat(n);render();});});
+  // archived list
+  var arch=S.cats.filter(function(c){return c.archived;});
+  document.getElementById('archToggle').textContent='Archived ('+arch.length+')';
+  var al=document.getElementById('archList'); al.classList.toggle('d-none',!showArchived);
+  al.innerHTML=arch.length?'<ul class="list-group list-group-flush">'+arch.map(function(c){return '<li class="list-group-item d-flex justify-content-between align-items-center" data-n="'+App.esc(c.name)+'"><span>'+App.esc(c.name)+' <span class="text-muted small">'+c.type+'</span></span><button class="btn btn-sm btn-outline-primary restore">Restore</button></li>';}).join('')+'</ul>':'<div class="p-2 text-muted small">No archived categories.</div>';
+  // groups tab
+  document.getElementById('groups').innerHTML=S.groups.map(function(g){var n=S.cats.filter(function(c){return c.group===g;}).length;return '<li class="list-group-item d-flex gap-2 align-items-center"><input class="form-control form-control-sm plain-input gn" data-g="'+App.esc(g)+'" value="'+App.esc(g)+'"><span class="badge text-bg-light border" title="Categories in this group">'+n+'</span><button class="btn btn-sm btn-outline-danger gdel" data-g="'+App.esc(g)+'">Remove</button></li>';}).join('')+
+   '<li class="list-group-item"><input class="form-control form-control-sm" id="newG" placeholder="New group name, press Enter"></li>';
+  document.querySelectorAll('.gdel').forEach(function(b){App.armDelete(b,function(){App.deleteGroup(b.dataset.g);render();},'Sure?');});
+  // saved categorizations tab
+  document.getElementById('savedRows').innerHTML=S.saved.length?S.saved.map(function(sv){
+    var first=S.tx.filter(function(x){return App.keyOf(x.orig)===sv.key;})[0], n=S.tx.filter(function(x){return App.keyOf(x.orig)===sv.key;}).length;
+    return '<tr data-k="'+App.esc(sv.key)+'"><td>'+App.esc(S.nick[sv.key]||(first?first.name:sv.key))+'</td><td><code>'+App.esc(sv.key)+'</code></td><td>'+App.esc(sv.cat)+'</td><td class="text-end">'+n+'</td><td class="text-end"><button class="btn btn-sm btn-outline-danger sdel">Delete</button></td></tr>';
+  }).join(''):'<tr><td colspan="5" class="text-center text-muted py-3">No saved categorizations.</td></tr>';
+  document.querySelectorAll('#savedRows .sdel').forEach(function(b){var k=b.closest('tr').dataset.k;App.armDelete(b,function(){App.deleteSaved(k);render();flash();});});
+}
+function add(){
+  var n=document.getElementById('newName').value.trim(); if(!n)return;
+  if(App.catExists(n)){alert('That category already exists (it may be archived).');return;}
+  var gv=document.getElementById('newGroup'); if(!gv)return;
+  var type=document.getElementById('newType').value;
+  S.cats.push({name:n,type:type,group:type==='Income'?null:(gv.value||null),budget:type==='Income'?0:+document.getElementById('newBudget').value||0});
+  App.save();render();flash();document.getElementById('newName').focus();
+}
+var rows=document.getElementById('rows');
+rows.addEventListener('change',function(e){
+  var tr=e.target.closest('tr'); if(!tr)return; var el=e.target;
+  if(tr.id==='addRow'){
+    if(el.id==='newGroup'&&el.value==='__new'){
+      var cell=el.closest('td');
+      newGroupInline(cell,function(g){cell.innerHTML='<select class="form-select form-select-sm" id="newGroup">'+App.groupOptions(g)+'</select>';flash();},function(){cell.innerHTML='<select class="form-select form-select-sm" id="newGroup">'+App.groupOptions('')+'</select>';});
+    }
+    return;
+  }
+  var c=S.cats.filter(function(x){return x.name===tr.dataset.n;})[0];
+  if(el.classList.contains('g')&&el.value==='__new'){
+    newGroupInline(el.closest('td'),function(g){c.group=g;App.save();flash();render();},function(){render();});
+    return;
+  }
+  if(el.classList.contains('n')){var v=el.value.trim();if(!v||S.cats.some(function(x){return x!==c&&x.name.toLowerCase()===v.toLowerCase();})){el.value=c.name;return;}App.renameCat(c.name,v);tr.dataset.n=v;}
+  if(el.classList.contains('b'))c.budget=+el.value||0;
+  if(el.classList.contains('g'))c.group=el.value||null;
+  if(el.classList.contains('t')){c.type=el.value;if(c.type==='Income'){c.group=null;c.budget=0;}}
+  App.save();flash();if(el.classList.contains('t')||el.classList.contains('g'))render();
+});
+rows.addEventListener('click',function(e){
+  if(e.target.id==='addBtn'){add();return;}
+  var b=e.target.closest('.arch'); if(b){App.archiveCat(b.closest('tr').dataset.n,true);render();flash();}
+});
+rows.addEventListener('keydown',function(e){if(e.key==='Enter'&&e.target.id==='newName')add();});
+document.getElementById('archToggle').onclick=function(e){e.preventDefault();showArchived=!showArchived;render();};
+document.getElementById('archList').addEventListener('click',function(e){var b=e.target.closest('.restore');if(b){App.archiveCat(b.closest('li').dataset.n,false);render();flash();}});
+document.getElementById('groups').addEventListener('change',function(e){
+  if(!e.target.classList.contains('gn'))return; var old=e.target.dataset.g, v=e.target.value.trim();
+  if(!v||S.groups.indexOf(v)>=0){e.target.value=old;return;} App.renameGroup(old,v);flash();render();
+});
+document.getElementById('groups').addEventListener('keydown',function(e){
+  if(e.key==='Enter'&&e.target.id==='newG'){var v=e.target.value.trim();if(v&&S.groups.indexOf(v)<0){S.groups.push(v);App.save();flash();render();document.getElementById('newG').focus();}}
+});
+document.querySelectorAll('[data-bs-toggle="tab"]').forEach(function(t){t.addEventListener('shown.bs.tab',render);});
+render();
+</script></body></html>

@@ -1,0 +1,35 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Transactions C - financeer prototype</title><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet"><link href="assets/app.css" rel="stylesheet"></head><body><div id="nav"></div><main class="container-fluid px-4 py-4" id="app"></main><script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script><script src="assets/app.js"></script><script>
+App.page('transactions','transactions-c.html');
+// Variant C: inbox that walks through uncategorized rows one at a time (all months).
+var root=document.getElementById('app'), skippedIds=[], startCount=null;
+root.innerHTML='<div class="d-flex align-items-center gap-3 mb-3"><h1 class="h4 m-0">Needs a category</h1><span class="text-muted" id="left"></span><span class="flex-grow-1"></span><a href="transactions-a.html" class="btn btn-outline-secondary btn-sm">Back to full list</a></div>'+
+ '<div class="progress lg mb-4"><div class="progress-bar bg-success" id="prog"></div></div>'+
+ '<div class="row g-4"><div class="col-lg-8"><div class="card"><div class="card-body p-4" id="card"></div></div></div>'+
+ '<div class="col-lg-4"><div class="card"><div class="card-header">Up next</div><ul class="list-group list-group-flush" id="next"></ul></div></div></div>'+
+ '<div class="card my-4" id="recent"><div class="card-header fw-semibold">Recent changes</div><div id="logBody"></div></div>';
+function needs(){return App.state().tx.filter(function(t){return !t.cat&&!t.pending;}).sort(function(a,b){return a.date<b.date?-1:1;});}
+function render(){
+  var all=needs(); if(startCount===null)startCount=all.length;
+  var q=all.filter(function(t){return skippedIds.indexOf(t.id)<0;}).concat(all.filter(function(t){return skippedIds.indexOf(t.id)>=0;}));
+  document.getElementById('left').textContent=all.length+' left';
+  document.getElementById('prog').style.width=(startCount?100*(startCount-all.length)/startCount:100)+'%';
+  App.renderLog(document.getElementById('logBody'));
+  document.getElementById('next').innerHTML=q.slice(1,6).map(function(t){return '<li class="list-group-item d-flex justify-content-between small"><span>'+App.fdate(t.date)+' '+App.esc(t.name)+'</span><span>'+App.signed(t.amt)+'</span></li>';}).join('')||'<li class="list-group-item text-muted small">Nothing else</li>';
+  var card=document.getElementById('card');
+  if(!q.length){card.innerHTML='<div class="text-center py-5"><div class="display-6">All caught up</div><p class="text-muted">Nothing needs a category.</p></div>';return;}
+  var t=q[0];
+  card.innerHTML='<div class="d-flex justify-content-between align-items-start"><div><div class="text-muted">'+App.fdate(t.date)+'</div><div class="display-6">'+App.esc(t.name)+'</div></div><div class="display-6 amount'+(t.amt>0?' amount-in':'')+'">'+App.signed(t.amt)+'</div></div>'+
+   '<details class="my-2 small"><summary class="text-muted">Original bank description and matching key</summary><div class="mt-1">Original: <code>'+App.esc(t.orig)+'</code></div><div>Key: <code>'+App.esc(App.keyOf(t.orig))+'</code></div></details>'+
+   '<input class="form-control my-3" id="noteIn" placeholder="Add a note (optional), e.g. who this Venmo was for" value="'+App.esc(t.note)+'">'+
+   '<div id="choose"><div class="big-cat">'+App.catGroups().map(function(g){return '<div class="text-uppercase small text-muted mt-3 mb-1">'+App.esc(g.label)+'</div><div class="d-flex flex-wrap gap-2">'+g.cats.map(function(c){return '<button class="btn btn-outline-dark" data-cat="'+App.esc(c)+'">'+App.esc(c)+'</button>';}).join('')+'</div>';}).join('')+'</div>'+
+   '<div class="mt-4"><button class="btn btn-link" id="skipBtn">Skip for now</button></div></div>';
+  document.getElementById('skipBtn').onclick=function(){skippedIds.push(t.id);render();};
+  document.getElementById('choose').onclick=function(e){
+    var b=e.target.closest('[data-cat]'); if(!b)return;
+    t.note=document.getElementById('noteIn').value; App.save();
+    var box=document.getElementById('choose');
+    App.askScope(t.id,b.dataset.cat,{container:box,onDone:render,onCancel:render});
+  };
+}
+App.onChange=render; render();
+</script></body></html>

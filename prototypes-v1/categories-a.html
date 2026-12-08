@@ -1,0 +1,51 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Categories A - financeer prototype</title><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet"><link href="assets/app.css" rel="stylesheet"></head><body><div id="nav"></div><main class="container-fluid px-4 py-4" id="app"></main><script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script><script src="assets/app.js"></script><script>
+App.page('categories','categories-a.html');
+// Variant A: every category is one row in one table; every cell is editable and saves on change.
+var S=App.state(), root=document.getElementById('app');
+root.innerHTML='<div class="d-flex align-items-center gap-3 mb-3"><h1 class="h4 m-0">Categories</h1><span id="saved" class="text-success small"></span></div>'+
+ '<div class="row g-4"><div class="col-lg-8"><div class="card"><table class="table align-middle mb-0"><thead><tr><th>Name</th><th>Type</th><th>Category group</th><th style="width:150px">Monthly budget</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>'+
+ '<p class="text-muted small mt-2">Changing a Category budget applies from December 2026 onward. Deleting a category leaves its transactions as "Needs a category".</p></div>'+
+ '<div class="col-lg-4"><div class="card"><div class="card-header fw-semibold">Category groups</div><ul class="list-group list-group-flush" id="groups"></ul></div></div></div>';
+function flash(){var s=document.getElementById('saved');s.textContent='Saved';clearTimeout(flash.t);flash.t=setTimeout(function(){s.textContent='';},1500);}
+function groupSel(c){return '<select class="form-select form-select-sm g"'+(c&&c.type==='Income'?' disabled':'')+'><option value="">No group</option>'+S.groups.map(function(g){return '<option'+(c&&c.group===g?' selected':'')+'>'+App.esc(g)+'</option>';}).join('')+'</select>';}
+function typeSel(c){return '<select class="form-select form-select-sm t"><option'+(c.type==='Spending'?' selected':'')+'>Spending</option><option'+(c.type==='Income'?' selected':'')+'>Income</option></select>';}
+function order(){var gi=function(c){return c.type==='Income'?-1:(S.groups.indexOf(c.group)<0?99:S.groups.indexOf(c.group));};return S.cats.slice().sort(function(a,b){return gi(a)-gi(b);});}
+function render(){
+  var h=order().map(function(c){return '<tr data-n="'+App.esc(c.name)+'"><td><input class="form-control form-control-sm plain-input n" value="'+App.esc(c.name)+'"></td><td>'+typeSel(c)+'</td><td>'+groupSel(c)+'</td>'+
+   '<td>'+(c.type==='Income'?'<span class="text-muted small">not budgeted</span>':'<div class="input-group input-group-sm"><span class="input-group-text">$</span><input type="number" min="0" class="form-control b" value="'+c.budget+'"></div>')+'</td>'+
+   '<td class="text-end"><button class="btn btn-sm btn-outline-danger del">Delete</button></td></tr>';}).join('');
+  h+='<tr class="table-light" id="addRow"><td><input class="form-control form-control-sm" id="newName" placeholder="New category name, press Enter"></td><td><select class="form-select form-select-sm" id="newType"><option>Spending</option><option>Income</option></select></td><td><select class="form-select form-select-sm" id="newGroup"><option value="">No group</option>'+S.groups.map(function(g){return '<option>'+App.esc(g)+'</option>';}).join('')+'</select></td><td><div class="input-group input-group-sm"><span class="input-group-text">$</span><input type="number" min="0" class="form-control" id="newBudget" placeholder="0"></div></td><td class="text-end"><button class="btn btn-sm btn-primary" id="addBtn">Add</button></td></tr>';
+  document.getElementById('rows').innerHTML=h;
+  document.querySelectorAll('#rows .del').forEach(function(b){var n=b.closest('tr').dataset.n;App.armDelete(b,function(){App.deleteCat(n);render();});});
+  document.getElementById('groups').innerHTML=S.groups.map(function(g,i){var n=S.cats.filter(function(c){return c.group===g;}).length;return '<li class="list-group-item d-flex gap-2 align-items-center"><input class="form-control form-control-sm plain-input gn" data-g="'+App.esc(g)+'" value="'+App.esc(g)+'"><span class="badge text-bg-light border">'+n+'</span><button class="btn btn-sm btn-outline-danger gdel" data-g="'+App.esc(g)+'">Delete</button></li>';}).join('')+
+   '<li class="list-group-item"><input class="form-control form-control-sm" id="newG" placeholder="New group name, press Enter"></li>';
+  document.querySelectorAll('.gdel').forEach(function(b){App.armDelete(b,function(){App.deleteGroup(b.dataset.g);render();},'Sure?');});
+}
+function add(){
+  var n=document.getElementById('newName').value.trim(); if(!n)return;
+  if(S.cats.some(function(c){return c.name.toLowerCase()===n.toLowerCase();})){alert('That category already exists.');return;}
+  var type=document.getElementById('newType').value;
+  S.cats.push({name:n,type:type,group:type==='Income'?null:(document.getElementById('newGroup').value||null),budget:type==='Income'?0:+document.getElementById('newBudget').value||0});
+  App.save();render();flash();document.getElementById('newName').focus();
+}
+var rows=document.getElementById('rows');
+rows.addEventListener('change',function(e){
+  var tr=e.target.closest('tr'); if(!tr||tr.id==='addRow')return;
+  var c=S.cats.filter(function(x){return x.name===tr.dataset.n;})[0], el=e.target;
+  if(el.classList.contains('n')){var v=el.value.trim();if(!v||S.cats.some(function(x){return x!==c&&x.name.toLowerCase()===v.toLowerCase();})){el.value=c.name;return;}App.renameCat(c.name,v);tr.dataset.n=v;}
+  if(el.classList.contains('b'))c.budget=+el.value||0;
+  if(el.classList.contains('g'))c.group=el.value||null;
+  if(el.classList.contains('t')){c.type=el.value;if(c.type==='Income'){c.group=null;c.budget=0;}}
+  App.save();flash();if(el.classList.contains('t')||el.classList.contains('g'))render();
+});
+rows.addEventListener('click',function(e){if(e.target.id==='addBtn')add();});
+rows.addEventListener('keydown',function(e){if(e.key==='Enter'&&e.target.closest('#addRow'))add();});
+document.getElementById('groups').addEventListener('change',function(e){
+  if(!e.target.classList.contains('gn'))return; var old=e.target.dataset.g, v=e.target.value.trim();
+  if(!v||S.groups.indexOf(v)>=0){e.target.value=old;return;} App.renameGroup(old,v);flash();render();
+});
+document.getElementById('groups').addEventListener('keydown',function(e){
+  if(e.key==='Enter'&&e.target.id==='newG'){var v=e.target.value.trim();if(v&&S.groups.indexOf(v)<0){S.groups.push(v);App.save();flash();render();document.getElementById('newG').focus();}}
+});
+render();
+</script></body></html>

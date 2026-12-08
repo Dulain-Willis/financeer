@@ -1,0 +1,20 @@
+# Secrets: never commit
+.env
+.env.*
+!.env_example
+!.env.example
+access_token.txt
+
+# Local data and backups
+*.db
+*.sqlite
+*.sqlite3
+backups/
+data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/

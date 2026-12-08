@@ -1,0 +1,18 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Budget - financeer prototype</title><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet"><link href="assets/app.css" rel="stylesheet"></head><body><div id="nav"></div><main class="container-fluid px-4 py-4" id="app"></main><script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script><script src="assets/app.js"></script><script>
+App.page('budget','budget.html');
+var root=document.getElementById("app");
+root.innerHTML="<div class=\"d-flex align-items-center gap-3 mb-3\"><h1 class=\"h4 m-0\">Budget</h1><select id=\"monthSel\" class=\"form-select w-auto\"></select></div><div id=\"totals\"></div><div id=\"body\"></div><p class=\"text-muted small mt-4\">Bars measure Spending categories only. Money in is never netted against Money out. Changing a Category budget applies from the current month onward (<a href=\"categories.html\">edit budgets</a>).</p>";
+function uncat(b,m){return b.uncatN?"<div class=\"alert alert-warning d-flex justify-content-between align-items-center mt-3\"><a class=\"alert-link\" href=\"transactions.html?needs=1\">"+b.uncatN+" transaction"+(b.uncatN===1?"":"s")+" ("+App.money(b.uncat)+") "+(b.uncatN===1?"needs":"need")+" a category</a><a class=\"btn btn-sm btn-warning\" href=\"transactions.html?needs=1\">Categorize them</a></div>":"";}
+// Variant A: one table, group header rows with totals, a progress bar per category.
+function render(){
+  var m=App.monthGet(), b=App.budget(m);
+  document.getElementById('totals').innerHTML=App.moneyCards(b)+uncat(b,m);
+  var h='<div class="card mt-3"><table class="table mb-0 align-middle"><thead><tr><th>Category</th><th style="width:34%">Spent vs planned</th><th class="text-end">Spent</th><th class="text-end">Planned</th><th class="text-end">Status</th></tr></thead><tbody>';
+  b.groups.forEach(function(g){
+    h+='<tr class="group-row"><td>'+App.esc(g.name)+'</td><td>'+App.bar(g.spent,g.planned)+'</td><td class="text-end">'+App.money(g.spent)+'</td><td class="text-end">'+App.money(g.planned)+'</td><td class="text-end">'+App.status(g.spent,g.planned)+'</td></tr>';
+    g.cats.forEach(function(c){h+='<tr><td class="ps-4">'+App.esc(c.name)+(c.spent>c.planned?' <span class="badge text-bg-danger">over budget</span>':'')+'</td><td>'+App.bar(c.spent,c.planned,true)+'</td><td class="text-end">'+App.money(c.spent)+'</td><td class="text-end">'+App.money(c.planned)+'</td><td class="text-end">'+App.status(c.spent,c.planned)+'</td></tr>';});
+  });
+  document.getElementById('body').innerHTML=h+'</tbody></table></div>';
+}
+App.monthSelect(document.getElementById('monthSel'),render); render();
+</script></body></html>
