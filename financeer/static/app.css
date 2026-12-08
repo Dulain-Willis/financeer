@@ -1,2 +1,12 @@
 /* financeer's own styles, on top of Bootstrap 5. Kept small on purpose. */
 body { background: #f5f6f8; }
+
+/* Transactions list (from prototypes/assets/app.css) */
+.tx-pending td { opacity: .5; background: #f1f1f1; }
+.amount { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.table td.amount-in { color: #157347; font-weight: 600; }  /* beats Bootstrap's table cell colour */
+.table td { vertical-align: middle; }
+.detail td { background: #fafafa; font-size: .85rem; }
+.detail code { background: #eef; padding: 1px 5px; border-radius: 3px; color: #223; }
+.toggle .bi { display: inline-block; }
+.toggle:not(.collapsed) .bi { transform: rotate(90deg); }
