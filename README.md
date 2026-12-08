@@ -49,6 +49,10 @@ Open http://127.0.0.1:8000. The app opens on the Budget page.
 - The database and its backups live in `data/` on the host (mounted at
   `/data` in the container), so they survive rebuilding or recreating the
   container. Back up that folder to keep your data.
+- Once a day the app syncs with the bank and copies the database to
+  `data/backups/financeer-YYYY-MM-DD.db`, keeping the newest 14. To restore
+  one: stop the app (`docker compose down`), copy the backup over
+  `data/financeer.db`, and start it again.
 - The port is published on `127.0.0.1` only. Set `FINANCEER_PORT` in `.env`
   to use another host port.
 - The container runs as user and group 1000. If your user has another id
