@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from financeer import categorization, change_history, connection, daily, db, months, sync, transactions
+from financeer import budget, categorization, change_history, connection, daily, db, months, sync, transactions
 from financeer.categorization import CategoryError, NotFound
 from financeer.plaid_adapter import PlaidAdapter, PlaidError
 
@@ -67,6 +67,12 @@ def money(cents: int) -> str:
     return f"{sign}${dollars:,}.{rest:02d}"
 
 
+def dollars(cents: int) -> str:
+    """An amount with no direction sign: 145000 -> '$1,450.00'; below zero (more
+    refunded than spent) -> '-$20.00'."""
+    return money(cents).lstrip("+")
+
+
 def short_date(iso_date: str) -> str:
     """'2026-11-03' -> 'Nov 3'."""
     day = date.fromisoformat(iso_date)
@@ -79,7 +85,7 @@ def sync_time(iso_time: str) -> str:
     return f"{moment:%b} {moment.day}, {moment.hour % 12 or 12}:{moment:%M %p}"
 
 
-templates.env.filters.update(money=money, short_date=short_date, sync_time=sync_time)
+templates.env.filters.update(money=money, dollars=dollars, short_date=short_date, sync_time=sync_time)
 
 
 def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
@@ -117,13 +123,19 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
     app.state.env_token = env_token
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
 
-    def page(request: Request, template: str, section: str) -> HTMLResponse:
-        # `section` tells the navigation which item to highlight.
-        return templates.TemplateResponse(request, template, {"section": section})
+    def current_month() -> str:
+        return months.month_of(clock().date())
 
     @app.get("/", response_class=HTMLResponse)
-    def budget(request: Request):
-        return page(request, "budget.html", "budget")
+    def budget_page(request: Request, month: str | None = None):
+        """The home page: one month's spending against the Category budgets."""
+        with closing(db.connect(db_path)) as conn:
+            offered = months.offered_months(transactions.history_start(conn), clock().date())
+            month = month or offered[0].value
+            return templates.TemplateResponse(request, "budget.html", {
+                "section": "budget", "months": offered, "month": month,
+                "has_transactions": transactions.history_start(conn) is not None,
+                "budget": budget.month_budget(conn, month)})
 
     @app.exception_handler(NotFound)
     def not_found(request: Request, error: NotFound):
@@ -296,7 +308,9 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                    "groups_with_counts": categorization.groups_with_counts(conn),
                    "archived": categorization.archived_categories(conn),
                    "in_use": categorization.categories_in_use(conn),
-                   "saved_categorizations": categorization.saved_categorizations(conn)}
+                   "saved_categorizations": categorization.saved_categorizations(conn),
+                   "budgets": budget.category_budgets(conn, current_month()),
+                   "current_month_label": f"{clock():%B %Y}"}
         headers = {"HX-Trigger": json.dumps({"flashSaved": True})} if request.method == "POST" and not error else None
         return templates.TemplateResponse(request, fragment if is_htmx else "categories.html",
                                           context, status_code=422 if error else 200, headers=headers)
@@ -326,18 +340,32 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
 
     @app.post("/categories")
     def add_category(request: Request, name: str = Form(""), type: str = Form(categorization.SPENDING),
-                     group_id: str = Form(""), new_group_name: str = Form("")):
+                     group_id: str = Form(""), new_group_name: str = Form(""), amount: str = Form("", alias="budget")):
         with closing(db.connect(db_path)) as conn:
-            return change_categories(request, conn, lambda: categorization.add_category(
-                conn, name, type, categorization.chosen_group(conn, group_id, new_group_name)))
+            def add():
+                budget.parse_amount(amount)  # a bad amount adds nothing
+                new_id = categorization.add_category(
+                    conn, name, type, categorization.chosen_group(conn, group_id, new_group_name))
+                budget.set_category_budget(conn, new_id, amount, current_month())
+            return change_categories(request, conn, add)
 
     @app.post("/categories/{category_id}")
     def update_category(request: Request, category_id: int, name: str = Form(""),
                         type: str = Form(categorization.SPENDING), group_id: str = Form(""),
                         new_group_name: str = Form("")):
         with closing(db.connect(db_path)) as conn:
-            return change_categories(request, conn, lambda: categorization.update_category(
-                conn, category_id, name, type, categorization.chosen_group(conn, group_id, new_group_name)))
+            def update():
+                categorization.update_category(
+                    conn, category_id, name, type, categorization.chosen_group(conn, group_id, new_group_name))
+                budget.clear_if_income(conn, category_id, current_month())
+            return change_categories(request, conn, update)
+
+    @app.post("/categories/{category_id}/budget")
+    def set_category_budget(request: Request, category_id: int, amount: str = Form("", alias="budget")):
+        """The Monthly budget cell: applies from the current month onward."""
+        with closing(db.connect(db_path)) as conn:
+            return change_categories(request, conn, lambda: budget.set_category_budget(
+                conn, category_id, amount, current_month()))
 
     @app.post("/categories/{category_id}/archive")
     def archive_category(request: Request, category_id: int):
