@@ -164,6 +164,21 @@ def set_note(conn: sqlite3.Connection, plaid_id: str, note: str) -> None:
         conn.execute("UPDATE transactions SET note = ? WHERE plaid_id = ?", (" ".join(note.split()), plaid_id))
 
 
+def set_display_name(conn: sqlite3.Connection, plaid_id: str, display_name: str) -> None:
+    """Give the transaction's matching key a display name, shown on every
+    transaction with that key. An empty name, or the name the list already
+    shows without one, removes the display name."""
+    tx = _transaction(conn, plaid_id)
+    display_name = " ".join(display_name.split())
+    with conn:
+        if display_name and display_name != _bank_name(tx):
+            conn.execute("INSERT INTO display_names (matching_key, name) VALUES (?, ?) "
+                         "ON CONFLICT (matching_key) DO UPDATE SET name = excluded.name",
+                         (tx["matching_key"], display_name))
+        else:
+            conn.execute("DELETE FROM display_names WHERE matching_key = ?", (tx["matching_key"],))
+
+
 def suggestion_choice(conn: sqlite3.Connection, primary: str | None, detailed: str | None) -> SuggestionChoice | None:
     """Plaid's suggestion as a category: its most specific part, e.g.
     FOOD_AND_DRINK_GROCERIES -> "Groceries". None when Plaid suggests nothing."""
@@ -188,7 +203,10 @@ def use_suggestion(conn: sqlite3.Connection, plaid_id: str) -> str:
 
 
 def _transaction(conn: sqlite3.Connection, plaid_id: str) -> sqlite3.Row:
-    found = conn.execute("SELECT * FROM transactions WHERE plaid_id = ?", (plaid_id,)).fetchone()
+    found = conn.execute(
+        "SELECT t.*, d.name AS display_name FROM transactions t"
+        " LEFT JOIN display_names d ON d.matching_key = t.matching_key WHERE t.plaid_id = ?",
+        (plaid_id,)).fetchone()
     if not found:
         raise NotFound(f"no transaction {plaid_id}")
     return found
@@ -259,7 +277,7 @@ class BulkChange:
 class SavedCategorization:
     id: int
     matching_key: str
-    display_name: str  # what the list shows for the key's newest transaction (display names: #10)
+    display_name: str  # the key's display name, else the list name of its newest transaction, else the key
     category: str
     matching_transactions: int
 
@@ -346,9 +364,10 @@ def saved_categorizations(conn: sqlite3.Connection) -> list[SavedCategorization]
         """
         SELECT s.id, s.matching_key, c.name AS category,
                (SELECT COUNT(*) FROM transactions t WHERE t.matching_key = s.matching_key) AS matching,
-               (SELECT COALESCE(t.merchant_name, t.name) FROM transactions t
-                WHERE t.matching_key = s.matching_key ORDER BY t.date DESC, t.id DESC LIMIT 1) AS list_name
+               COALESCE(d.name, (SELECT COALESCE(t.merchant_name, t.name) FROM transactions t
+                WHERE t.matching_key = s.matching_key ORDER BY t.date DESC, t.id DESC LIMIT 1)) AS list_name
         FROM saved_categorizations s JOIN categories c ON c.id = s.category_id
+        LEFT JOIN display_names d ON d.matching_key = s.matching_key
         ORDER BY lower(s.matching_key)
         """
     ).fetchall()
@@ -368,7 +387,9 @@ def _others_with_key(conn: sqlite3.Connection, tx: sqlite3.Row) -> list[sqlite3.
     """The other transactions with the same matching key, newest first."""
     return conn.execute(
         """
-        SELECT t.*, c.name AS category_name FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+        SELECT t.*, c.name AS category_name, d.name AS display_name
+        FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+        LEFT JOIN display_names d ON d.matching_key = t.matching_key
         WHERE t.matching_key = ? AND t.id != ?
         ORDER BY t.date DESC, t.id DESC
         """,
@@ -377,5 +398,11 @@ def _others_with_key(conn: sqlite3.Connection, tx: sqlite3.Row) -> list[sqlite3.
 
 
 def _list_name(tx: sqlite3.Row) -> str:
-    """The name the Transactions list shows (display names will take over: #10)."""
+    """The name the Transactions list shows: the key's display name, else the bank's name.
+    `tx` needs a display_name column (see _transaction)."""
+    return tx["display_name"] or _bank_name(tx)
+
+
+def _bank_name(tx: sqlite3.Row) -> str:
+    """What the list shows when the key has no display name: Plaid's merchant name, else the description."""
     return tx["merchant_name"] or tx["name"]
