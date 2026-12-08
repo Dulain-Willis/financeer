@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from financeer import categorization, connection, daily, db, months, sync, transactions
+from financeer import categorization, change_history, connection, daily, db, months, sync, transactions
 from financeer.categorization import CategoryError, NotFound
 from financeer.plaid_adapter import PlaidAdapter, PlaidError
 
@@ -148,6 +148,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             # The category dropdown's contents, read by static/app.js.
             "picker_data": {"sections": [asdict(s) for s in categorization.picker_sections(conn)],
                             "groups": [asdict(g) for g in categorization.groups(conn)]},
+            "recent_changes": change_history.recent_changes(conn),
             "last_synced_at": status.last_synced_at,
             "sync_error": status.last_sync_error,
         }
@@ -158,15 +159,24 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             return templates.TemplateResponse(request, "transactions.html",
                                               transactions_context(conn, month, needs))
 
-    def transactions_changed(request: Request, conn, month: str | None, needs: bool, message: str) -> Response:
+    def list_query(month: str | None, needs: bool) -> str:
+        query = {k: v for k, v in (("month", month), ("needs", "1" if needs else None)) if v}
+        return "?" + urlencode(query) if query else ""
+
+    def transactions_changed(request: Request, conn, month: str | None, needs: bool, message: str,
+                             change_id: int | None = None, brief: bool = False) -> Response:
         """After a change on the Transactions page: HTMX gets the updated list and
-        a toast; a plain form post goes back to the page."""
+        a toast (with Undo for a recorded change); a plain form post goes back to the page."""
         if request.headers.get("HX-Request") != "true":
-            query = {k: v for k, v in (("month", month), ("needs", "1" if needs else None)) if v}
-            return RedirectResponse("/transactions" + ("?" + urlencode(query) if query else ""), status_code=303)
+            return RedirectResponse("/transactions" + list_query(month, needs), status_code=303)
+        toast = {"message": message}
+        if change_id is not None:
+            toast["undo"] = f"/changes/{change_id}/undo" + list_query(month, needs)
+        if brief:
+            toast["brief"] = True
         return templates.TemplateResponse(request, "_transactions_list.html",
                                           transactions_context(conn, month, needs),
-                                          headers={"HX-Trigger": json.dumps({"showToast": {"message": message}})})
+                                          headers={"HX-Trigger": json.dumps({"showToast": toast})})
 
     @app.get("/transactions/{plaid_id}/scope")
     def scope_step(request: Request, plaid_id: str, category_id: int | None = None, name: str | None = None):
@@ -189,11 +199,15 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         """Pick a category in a transaction's dropdown, for just this one or for all like it."""
         with closing(db.connect(db_path)) as conn:
             if scope == categorization.ALL:
-                message = bulk_message(categorization.apply_to_matching(conn, plaid_id, category_id))
+                change = categorization.apply_to_matching(conn, plaid_id, category_id)
+                change_id = change_history.record_bulk(conn, change, clock())
+                message = bulk_message(change)
             else:
+                prior = change_history.prior_state(conn, plaid_id)
                 name = categorization.set_category(conn, plaid_id, category_id)
+                change_id = change_history.record_single(conn, prior, clock())
                 message = f"{name} set on {transactions.display_name(conn, plaid_id)}"
-            return transactions_changed(request, conn, month, needs, message)
+            return transactions_changed(request, conn, month, needs, message, change_id)
 
     @app.post("/transactions/{plaid_id}/new-category")
     def add_and_choose_category(request: Request, plaid_id: str, name: str = Form(""),
@@ -204,19 +218,32 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         group = int(group_id) if group_id else None
         with closing(db.connect(db_path)) as conn:
             if scope == categorization.ALL:
-                message = bulk_message(categorization.apply_new_to_matching(conn, plaid_id, name, type, group))
+                change = categorization.apply_new_to_matching(conn, plaid_id, name, type, group)
+                change_id = change_history.record_bulk(conn, change, clock())
+                message = bulk_message(change)
             else:
+                prior = change_history.prior_state(conn, plaid_id)
                 name = categorization.set_new_category(conn, plaid_id, name, type, group)
+                change_id = change_history.record_single(conn, prior, clock())
                 message = f"{name} set on {transactions.display_name(conn, plaid_id)}"
-            return transactions_changed(request, conn, month, needs, message)
+            return transactions_changed(request, conn, month, needs, message, change_id)
 
     @app.post("/transactions/{plaid_id}/suggestion")
     def choose_suggestion(request: Request, plaid_id: str, month: str | None = None, needs: bool = False):
         """The one-click choice of Plaid's suggested category in the expanded row."""
         with closing(db.connect(db_path)) as conn:
+            prior = change_history.prior_state(conn, plaid_id)
             name = categorization.use_suggestion(conn, plaid_id)
+            change_id = change_history.record_single(conn, prior, clock())
             message = f"{name} set on {transactions.display_name(conn, plaid_id)}"
-            return transactions_changed(request, conn, month, needs, message)
+            return transactions_changed(request, conn, month, needs, message, change_id)
+
+    @app.post("/changes/{change_id}/undo")
+    def undo_change(request: Request, change_id: int, month: str | None = None, needs: bool = False):
+        """Undo in the toast or in the Recent changes list."""
+        with closing(db.connect(db_path)) as conn:
+            change_history.undo(conn, change_id, clock())
+            return transactions_changed(request, conn, month, needs, "Change undone", brief=True)
 
     @app.post("/transactions/{plaid_id}/note")
     def save_note(plaid_id: str, note: str = Form("")):
