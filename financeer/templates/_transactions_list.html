@@ -15,6 +15,7 @@
      href="/transactions?month={{ month }}{% if not needs %}&needs=1{% endif %}">Needs a category
     <span class="badge text-bg-warning" data-field="needs-count">{{ needs_count }}</span></a>
   <span class="flex-grow-1"></span>
+  <a href="#recent" class="btn btn-outline-dark">Recent changes</a>
   {% if last_synced_at %}<span class="small text-muted" data-field="last-synced">Last synced {{ last_synced_at | sync_time }}</span>{% endif %}
   <form method="post" action="/sync?month={{ month }}">
     <button type="submit" class="btn btn-outline-primary"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh now</button>
@@ -79,6 +80,19 @@
             {% if t.payment_channel %}<div>Payment channel: <b data-field="Payment channel">{{ t.payment_channel }}</b></div>{% endif %}
             {% if t.authorized_date %}<div>Authorized date: <b data-field="Authorized date">{{ t.authorized_date | short_date }}</b></div>{% endif %}
             <div class="text-muted" data-field="category source">{% if t.category_set_individually %}Set by you for this transaction only (never overwritten){% elif t.category %}Set by a saved categorization{% else %}No category yet{% endif %}</div>
+            {# A display name applies to every transaction with the key at once: no "How should this apply?" step. #}
+            {% set with_key = t.others_with_key + 1 %}
+            <form class="mt-2 d-flex align-items-center gap-2" hx-post="/transactions/{{ t.plaid_id }}/display-name?{{ query }}"
+                  hx-trigger="submit, change" hx-target="#tx-list" hx-sync="this:drop">
+              <label class="small fw-semibold" for="display-name-{{ t.plaid_id }}">Display name</label>
+              <input id="display-name-{{ t.plaid_id }}" name="display_name" class="form-control form-control-sm"
+                     style="max-width:260px" value="{{ t.display_name }}" placeholder="{{ t.bank_name }}"
+                     aria-describedby="display-name-help-{{ t.plaid_id }}" data-field="Display name">
+              <button type="submit" class="btn btn-sm btn-outline-secondary">Save</button>
+            </form>
+            <div class="form-text" id="display-name-help-{{ t.plaid_id }}" data-field="display name help">
+              {%- if with_key == 1 %}Shown on the 1 transaction with this matching key{% else %}Shown on all {{ with_key }} transactions with this matching key{% endif -%}
+            </div>
           </td>
         </tr>
         {% else %}
@@ -87,6 +101,35 @@
       </tbody>
     </table>
   </div>
+</div>
+
+{# Change history: every category change, newest first, each with its own Undo. #}
+<div class="card mb-5" id="recent">
+  <div class="card-header fw-semibold">Recent changes</div>
+  {% if recent_changes %}
+  <ul class="list-group list-group-flush">
+    {% for c in recent_changes %}
+    <li class="list-group-item d-flex align-items-center gap-2{% if c.undone %} text-muted{% endif %}" data-row="change-{{ c.id }}">
+      {% if c.kind == "bulk" %}<span class="badge text-bg-primary" data-field="kind">Bulk</span>
+      {% else %}<span class="badge text-bg-secondary" data-field="kind">Single</span>{% endif %}
+      <div class="flex-grow-1">
+        <div data-field="text">{% if c.kind == "bulk" %}Set <b>{{ c.category_name }}</b> on <b>{{ c.transactions }}</b> transaction{{ "" if c.transactions == 1 else "s" }} like <code>{{ c.matching_key }}</code>
+          {%- else %}Set <b>{{ c.category_name }}</b> on <b>{{ c.transaction_name }}</b> ({{ c.transaction_date | short_date }}){% endif %}</div>
+        <div class="small text-muted" data-field="time">{{ c.made_at | sync_time }}</div>
+      </div>
+      {% if c.undone %}
+      <span class="badge text-bg-light border text-muted" data-field="status">Undone</span>
+      <button type="button" class="btn btn-sm btn-outline-dark" disabled>Undo</button>
+      {% else %}
+      <button type="button" class="btn btn-sm btn-outline-dark" hx-post="/changes/{{ c.id }}/undo?{{ query }}"
+              hx-target="#tx-list">Undo</button>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="p-3 text-muted">No changes yet. Change a category and it shows up here with an Undo button.</div>
+  {% endif %}
 </div>
 {% endif %}
 <script type="application/json" id="picker-data">{{ picker_data | tojson }}</script>

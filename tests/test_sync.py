@@ -81,7 +81,7 @@ def test_posted_transaction_replaces_pending_and_keeps_its_category(client, fake
     fake_plaid.post("tx-p", "tx-posted", date="2026-12-13", amount="24.60")
     refresh(client)
 
-    [posted] = rows(listed(client, "2026-12"))
+    [posted] = [r for r in rows(listed(client, "2026-12")) if r["id"].startswith("tx-")]  # not Recent changes
     assert posted["id"] == "tx-posted"
     assert "status" not in posted  # no longer pending
     assert (posted["amount"], posted["category"], posted["note"]) == ("-$24.60", "Groceries", "weekly shop")

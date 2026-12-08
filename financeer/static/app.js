@@ -14,19 +14,40 @@ document.addEventListener("htmx:beforeSwap", function (event) {
 
 // ---- toast -----------------------------------------------------------------
 
-var toastTimer = null;
+var toastTimers = [];
+var toastUndoUrl = null;
 
-function showToast(message) {
-  var toast = document.getElementById("toast");
-  toast.querySelector(".toast-message").textContent = message;
-  toast.classList.remove("d-none");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(function () { toast.classList.add("d-none"); }, 3500);
+// `toast` is {message}, plus `undo` (a URL) after a change that can be undone,
+// or `brief` after an Undo: then it fades out quickly.
+function showToast(toast) {
+  var element = document.getElementById("toast");
+  var undoButton = element.querySelector(".toast-undo");
+  element.querySelector(".toast-message").textContent = toast.message;
+  toastUndoUrl = toast.undo || null;
+  undoButton.classList.toggle("d-none", !toastUndoUrl);
+  element.classList.remove("d-none", "fade-out");
+  toastTimers.forEach(clearTimeout);
+  if (toast.brief) {
+    toastTimers = [setTimeout(function () { element.classList.add("fade-out"); }, 1400),
+                   setTimeout(hideToast, 1900)];
+  } else {
+    toastTimers = [setTimeout(hideToast, toastUndoUrl ? 15000 : 3500)];
+  }
 }
 
-document.body.addEventListener("showToast", function (event) { showToast(event.detail.message); });
-document.getElementById("toast").querySelector("button").addEventListener("click", function () {
+function hideToast() {
   document.getElementById("toast").classList.add("d-none");
+}
+
+document.body.addEventListener("showToast", function (event) { showToast(event.detail); });
+document.getElementById("toast").querySelector(".toast-close").addEventListener("click", hideToast);
+document.getElementById("toast").querySelector(".toast-undo").addEventListener("click", async function () {
+  var url = toastUndoUrl;
+  hideToast();
+  var response = await fetch(url, { method: "POST", headers: { "HX-Request": "true" } });
+  if (!response.ok) return;
+  replaceTransactionList(await response.text());
+  runTriggers(response);
 });
 
 // Runs the events named in a response's HX-Trigger header (for fetch() calls, which htmx doesn't see).
@@ -72,8 +93,12 @@ var openBeforeSwap = [];
 document.addEventListener("htmx:beforeSwap", function (event) {
   if (event.detail.target.id === "tx-list") openBeforeSwap = openDetailRows();
 });
-document.addEventListener("htmx:afterSwap", function (event) {
-  if (event.detail.target.id === "tx-list") reopenDetailRows(openBeforeSwap);
+// Again after settling: htmx then resets the class of elements that keep their id
+// (the detail rows) to what the server sent, which closes them.
+["htmx:afterSwap", "htmx:afterSettle"].forEach(function (name) {
+  document.addEventListener(name, function (event) {
+    if (event.detail.target.id === "tx-list") reopenDetailRows(openBeforeSwap);
+  });
 });
 
 function replaceTransactionList(html) {
