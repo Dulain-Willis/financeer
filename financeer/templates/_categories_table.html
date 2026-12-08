@@ -1,0 +1,41 @@
+{# Every cell saves on change. A name that is empty or taken is not saved, and the old one comes back. #}
+{% macro group_select(selected_id, disabled) %}
+<select name="group_id" class="form-select form-select-sm" aria-label="Category group" data-field="group"{% if disabled %} disabled{% endif %}>
+  <option value=""{% if selected_id is none %} selected{% endif %}>No group</option>
+  {% for g in groups %}<option value="{{ g.id }}"{% if g.id == selected_id %} selected{% endif %}>{{ g.name }}</option>{% endfor %}
+</select>
+{% endmacro %}
+<div class="card">
+  <table class="table align-middle mb-0">
+    <thead><tr><th>Name</th><th>Type</th><th>Category group</th></tr></thead>
+    <tbody>
+      {% for c in categories %}
+      <tr data-row="category-{{ c.id }}" hx-post="/categories/{{ c.id }}" hx-trigger="change" hx-include="this"
+          hx-target="#categories-table">
+        <td><input name="name" class="form-control form-control-sm plain-input" aria-label="Name" value="{{ c.name }}" data-field="name"></td>
+        <td>
+          <select name="type" class="form-select form-select-sm" aria-label="Type" data-field="type">
+            <option value="spending"{% if c.type == "spending" %} selected{% endif %}>Spending</option>
+            <option value="income"{% if c.type == "income" %} selected{% endif %}>Income</option>
+          </select>
+        </td>
+        <td>{{ group_select(c.group_id, c.type == "income") }}</td>
+      </tr>
+      {% endfor %}
+      <tr class="table-light" hx-post="/categories" hx-trigger="click from:find button, keyup[key=='Enter'] from:find input"
+          hx-include="this" hx-target="#categories-table">
+        <td><input name="name" class="form-control form-control-sm" aria-label="New category name"
+                   placeholder="New category name, press Enter"></td>
+        <td>
+          <select name="type" class="form-select form-select-sm" aria-label="New category type"
+                  onchange="this.closest('tr').querySelector('[name=group_id]').disabled = this.value === 'income'">
+            <option value="spending" selected>Spending</option>
+            <option value="income">Income</option>
+          </select>
+        </td>
+        <td class="d-flex gap-2">{{ group_select(none, false) }}<button type="button" class="btn btn-sm btn-primary">Add</button></td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+{% if error %}<div class="text-danger small mt-2" role="alert">{{ error }}</div>{% endif %}

@@ -2,9 +2,10 @@
 
 The schema lives in plain SQL files in `financeer/migrations/`, named
 `0001_something.sql`, `0002_something_else.sql`, ... Each file runs once, in
-order. SQLite's built-in `PRAGMA user_version` records the number of the last
-file applied, so starting the app on an existing database applies only the
-new files. To change the schema, add a new file; never edit an applied one.
+order of its number. The `applied_migrations` table records the numbers
+already applied, so starting the app on an existing database applies only the
+new files, even a file whose number is lower than one applied earlier (numbers
+may have gaps). To change the schema, add a new file; never edit an applied one.
 
 Money is stored as whole cents in INTEGER columns, never as floating point.
 """
@@ -27,16 +28,30 @@ def migrate(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = connect(db_path)
     try:
-        current = conn.execute("PRAGMA user_version").fetchone()[0]
+        applied = _applied_migrations(conn)
         for number, sql_file in _migration_files():
-            if number <= current:
+            if number in applied:
                 continue
             # One transaction per file: a broken file leaves the database as it was.
             conn.executescript(
-                f"BEGIN;\n{sql_file.read_text()}\nPRAGMA user_version = {number};\nCOMMIT;"
+                f"BEGIN;\n{sql_file.read_text()}\n"
+                f"INSERT INTO applied_migrations (number) VALUES ({number});\nCOMMIT;"
             )
     finally:
         conn.close()
+
+
+def _applied_migrations(conn: sqlite3.Connection) -> set[int]:
+    with conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS applied_migrations (number INTEGER PRIMARY KEY)")
+        applied = {r["number"] for r in conn.execute("SELECT number FROM applied_migrations")}
+        # Databases made before this table existed recorded only the last number
+        # applied, in PRAGMA user_version; every file up to it had been applied.
+        last = conn.execute("PRAGMA user_version").fetchone()[0]
+        if last and not applied:
+            applied = {n for n, _ in _migration_files() if n <= last}
+            conn.executemany("INSERT INTO applied_migrations (number) VALUES (?)", [(n,) for n in applied])
+    return applied
 
 
 def _migration_files() -> list[tuple[int, Path]]:

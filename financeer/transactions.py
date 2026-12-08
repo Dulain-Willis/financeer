@@ -2,6 +2,8 @@
 import sqlite3
 from dataclasses import dataclass
 
+from financeer.categorization import SuggestionChoice, suggestion_choice
+
 
 @dataclass(frozen=True)
 class TransactionRow:
@@ -11,6 +13,7 @@ class TransactionRow:
     amount_cents: int  # positive = money in, negative = money out
     pending: bool
     category: str | None
+    category_set_individually: bool
     note: str
     # Shown when the row is expanded; None means "hide this line".
     original_description: str
@@ -18,6 +21,7 @@ class TransactionRow:
     key_from_merchant: bool
     others_with_key: int
     suggested_category: str | None
+    suggestion: SuggestionChoice | None  # Plaid's suggestion as a one-click category choice
     payment_channel: str | None
     authorized_date: str | None  # only when it differs from `date`
 
@@ -27,8 +31,9 @@ def history_start(conn: sqlite3.Connection) -> str | None:
     return conn.execute("SELECT MIN(date) AS start FROM transactions").fetchone()["start"]
 
 
-def transactions_in_month(conn: sqlite3.Connection, month: str) -> list[TransactionRow]:
-    """The month's transactions, newest first. `month` is "YYYY-MM"."""
+def transactions_in_month(conn: sqlite3.Connection, month: str, needs_category: bool = False) -> list[TransactionRow]:
+    """The month's transactions, newest first. `month` is "YYYY-MM".
+    With `needs_category`, only posted transactions that have no category."""
     rows = conn.execute(
         """
         SELECT t.*, c.name AS category_name,
@@ -37,9 +42,10 @@ def transactions_in_month(conn: sqlite3.Connection, month: str) -> list[Transact
         FROM transactions t
         LEFT JOIN categories c ON c.id = t.category_id
         WHERE substr(t.date, 1, 7) = ?
+          AND (? = 0 OR (t.category_id IS NULL AND t.pending = 0))
         ORDER BY t.date DESC, t.id DESC
         """,
-        (month,),
+        (month, int(needs_category)),
     ).fetchall()
     return [
         TransactionRow(
@@ -49,6 +55,7 @@ def transactions_in_month(conn: sqlite3.Connection, month: str) -> list[Transact
             amount_cents=r["amount_cents"],
             pending=bool(r["pending"]),
             category=r["category_name"],
+            category_set_individually=bool(r["category_set_individually"]),
             note=r["note"],
             original_description=r["original_description"] or r["name"],
             matching_key=r["matching_key"],
@@ -56,6 +63,7 @@ def transactions_in_month(conn: sqlite3.Connection, month: str) -> list[Transact
             others_with_key=r["others_with_key"],
             suggested_category=suggested_category_label(r["suggested_category"],
                                                         r["suggested_category_detail"]),
+            suggestion=suggestion_choice(conn, r["suggested_category"], r["suggested_category_detail"]),
             payment_channel=r["payment_channel"],
             authorized_date=(r["authorized_date"]
                              if r["authorized_date"] and r["authorized_date"] != r["date"] else None),
@@ -76,3 +84,9 @@ def suggested_category_label(primary: str | None, detailed: str | None) -> str |
 
 def _humanize(code: str) -> str:
     return code.replace("_", " ").lower().capitalize()
+
+
+def display_name(conn: sqlite3.Connection, plaid_id: str) -> str:
+    """The name the list shows for one transaction."""
+    r = conn.execute("SELECT merchant_name, name FROM transactions WHERE plaid_id = ?", (plaid_id,)).fetchone()
+    return r["merchant_name"] or r["name"]
