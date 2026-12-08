@@ -35,3 +35,6 @@ body { background: #f5f6f8; }
 .plain-input { border: 1px solid transparent; background: transparent; }
 .plain-input:hover { border-color: #ced4da; background: #fff; }
 .plain-input:focus { border-color: #86b7fe; background: #fff; }
+
+/* Categories page: inactive tabs in black text */
+.nav-tabs .nav-link:not(.active) { color: #212529; }

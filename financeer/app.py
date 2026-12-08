@@ -180,10 +180,11 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
     @app.post("/transactions/{plaid_id}/new-category")
     def add_and_choose_category(request: Request, plaid_id: str, name: str = Form(""),
                                 type: str = Form(categorization.SPENDING), group_id: str = Form(""),
-                                month: str | None = None, needs: bool = False):
+                                new_group_name: str = Form(""), month: str | None = None, needs: bool = False):
         """"+ Add category" in a transaction's dropdown: add it and use it."""
         with closing(db.connect(db_path)) as conn:
-            name = categorization.set_new_category(conn, plaid_id, name, type, int(group_id) if group_id else None)
+            group = categorization.chosen_group(conn, group_id, new_group_name) if type != categorization.INCOME else None
+            name = categorization.set_new_category(conn, plaid_id, name, type, group)
             message = f"{name} set on {transactions.display_name(conn, plaid_id)}"
             return transactions_changed(request, conn, month, needs, message)
 
@@ -212,42 +213,102 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         target = f"/transactions?month={month}" if month else "/transactions"
         return RedirectResponse(target, status_code=303)
 
-    def categories_page(request: Request, conn, error: str | None = None) -> Response:
-        """The Categories tab. HTMX gets only the table; a plain form post that
-        worked goes back to the page. A rejected change answers 422 and shows why."""
+    # The Categories page's tabs: their address and the part of the page a change swaps in.
+    category_tabs = {
+        "categories": ("/categories", "_categories_table.html"),
+        "groups": ("/categories/groups", "_groups_list.html"),
+        "saved": ("/categories/saved", "_saved_categorizations.html"),
+    }
+
+    def categories_page(request: Request, conn, tab: str = "categories", error: str | None = None,
+                        show_archived: bool = False) -> Response:
+        """A tab of the Categories page. After a change, HTMX gets only that tab's
+        content; a plain form post that worked goes back to the tab. A rejected
+        change answers 422 and shows why."""
+        address, fragment = category_tabs[tab]
         is_htmx = request.headers.get("HX-Request") == "true"
         if request.method == "POST" and not error and not is_htmx:
-            return RedirectResponse("/categories", status_code=303)
-        context = {"section": "categories", "error": error,
-                   "categories": categorization.categories(conn), "groups": categorization.groups(conn)}
+            return RedirectResponse(address, status_code=303)
+        context = {"section": "categories", "tab": tab, "tabs": category_tabs, "error": error,
+                   "show_archived": show_archived,
+                   "categories": categorization.categories(conn), "groups": categorization.groups(conn),
+                   "groups_with_counts": categorization.groups_with_counts(conn),
+                   "archived": categorization.archived_categories(conn),
+                   "in_use": categorization.categories_in_use(conn)}
         headers = {"HX-Trigger": json.dumps({"flashSaved": True})} if request.method == "POST" and not error else None
-        return templates.TemplateResponse(request, "_categories_table.html" if is_htmx else "categories.html",
+        return templates.TemplateResponse(request, fragment if is_htmx else "categories.html",
                                           context, status_code=422 if error else 200, headers=headers)
+
+    def change_categories(request: Request, conn, change: Callable[[], object], tab: str = "categories",
+                          show_archived: bool = False) -> Response:
+        try:
+            change()
+        except CategoryError as error:
+            return categories_page(request, conn, tab, str(error), show_archived)
+        return categories_page(request, conn, tab, show_archived=show_archived)
 
     @app.get("/categories", response_class=HTMLResponse)
     def categories(request: Request):
         with closing(db.connect(db_path)) as conn:
             return categories_page(request, conn)
 
+    @app.get("/categories/groups", response_class=HTMLResponse)
+    def groups_tab(request: Request):
+        with closing(db.connect(db_path)) as conn:
+            return categories_page(request, conn, "groups")
+
+    @app.get("/categories/saved", response_class=HTMLResponse)
+    def saved_categorizations_tab(request: Request):
+        with closing(db.connect(db_path)) as conn:
+            return categories_page(request, conn, "saved")
+
     @app.post("/categories")
     def add_category(request: Request, name: str = Form(""), type: str = Form(categorization.SPENDING),
-                     group_id: str = Form("")):
+                     group_id: str = Form(""), new_group_name: str = Form("")):
         with closing(db.connect(db_path)) as conn:
-            try:
-                categorization.add_category(conn, name, type, int(group_id) if group_id else None)
-            except CategoryError as error:
-                return categories_page(request, conn, str(error))
-            return categories_page(request, conn)
+            return change_categories(request, conn, lambda: categorization.add_category(
+                conn, name, type, categorization.chosen_group(conn, group_id, new_group_name)))
 
     @app.post("/categories/{category_id}")
     def update_category(request: Request, category_id: int, name: str = Form(""),
-                        type: str = Form(categorization.SPENDING), group_id: str = Form("")):
+                        type: str = Form(categorization.SPENDING), group_id: str = Form(""),
+                        new_group_name: str = Form("")):
         with closing(db.connect(db_path)) as conn:
-            try:
-                categorization.update_category(conn, category_id, name, type, int(group_id) if group_id else None)
-            except CategoryError as error:
-                return categories_page(request, conn, str(error))
-            return categories_page(request, conn)
+            return change_categories(request, conn, lambda: categorization.update_category(
+                conn, category_id, name, type, categorization.chosen_group(conn, group_id, new_group_name)))
+
+    @app.post("/categories/{category_id}/archive")
+    def archive_category(request: Request, category_id: int):
+        with closing(db.connect(db_path)) as conn:
+            return change_categories(request, conn, lambda: categorization.archive_category(conn, category_id))
+
+    @app.post("/categories/{category_id}/restore")
+    def restore_category(request: Request, category_id: int):
+        """Restore in the Archived list: the list stays open."""
+        with closing(db.connect(db_path)) as conn:
+            return change_categories(request, conn, lambda: categorization.restore_category(conn, category_id),
+                                     show_archived=True)
+
+    @app.post("/categories/{category_id}/delete")
+    def delete_category(request: Request, category_id: int):
+        with closing(db.connect(db_path)) as conn:
+            return change_categories(request, conn, lambda: categorization.delete_category(conn, category_id))
+
+    @app.post("/groups")
+    def add_group(request: Request, name: str = Form("")):
+        with closing(db.connect(db_path)) as conn:
+            return change_categories(request, conn, lambda: categorization.add_group(conn, name), "groups")
+
+    @app.post("/groups/{group_id}")
+    def rename_group(request: Request, group_id: int, name: str = Form("")):
+        with closing(db.connect(db_path)) as conn:
+            return change_categories(request, conn, lambda: categorization.rename_group(conn, group_id, name),
+                                     "groups")
+
+    @app.post("/groups/{group_id}/remove")
+    def remove_group(request: Request, group_id: int):
+        with closing(db.connect(db_path)) as conn:
+            return change_categories(request, conn, lambda: categorization.remove_group(conn, group_id), "groups")
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request, synced: int | None = None):

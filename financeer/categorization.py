@@ -33,6 +33,7 @@ class Category:
     type: str  # INCOME or SPENDING
     group_id: int | None
     group_name: str | None
+    archived: bool = False
 
 
 @dataclass(frozen=True)
@@ -200,3 +201,141 @@ def needs_category_count(conn: sqlite3.Connection, month: str) -> int:
         "SELECT COUNT(*) FROM transactions WHERE category_id IS NULL AND pending = 0 AND substr(date, 1, 7) = ?",
         (month,),
     ).fetchone()[0]
+
+
+# --- category groups: the Groups tab and "+ New group" ----------------------
+
+# The value of "+ New group" in a group dropdown.
+NEW_GROUP = "__new"
+
+
+@dataclass(frozen=True)
+class GroupWithCount:
+    """A row of the Groups tab."""
+    id: int
+    name: str
+    category_count: int  # categories in the group, not counting archived ones
+
+
+def groups_with_counts(conn: sqlite3.Connection) -> list[GroupWithCount]:
+    rows = conn.execute(
+        """
+        SELECT g.id, g.name, COUNT(c.id) AS category_count
+        FROM category_groups g LEFT JOIN categories c ON c.group_id = g.id AND c.archived = 0
+        GROUP BY g.id ORDER BY g.position, g.id
+        """
+    ).fetchall()
+    return [GroupWithCount(r["id"], r["name"], r["category_count"]) for r in rows]
+
+
+def add_group(conn: sqlite3.Connection, name: str) -> int:
+    """Add a group after the others and return its id. Raises CategoryError for an empty or taken name."""
+    name = _checked_group_name(conn, name)
+    with conn:
+        cursor = conn.execute(
+            "INSERT INTO category_groups (name, position) "
+            "VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM category_groups))", (name,))
+    return cursor.lastrowid
+
+
+def rename_group(conn: sqlite3.Connection, group_id: int, name: str) -> None:
+    _group(conn, group_id)
+    name = _checked_group_name(conn, name, ignore_id=group_id)
+    with conn:
+        conn.execute("UPDATE category_groups SET name = ? WHERE id = ?", (name, group_id))
+
+
+def remove_group(conn: sqlite3.Connection, group_id: int) -> None:
+    """Remove a group. Its categories stay, ungrouped; no category or transaction is deleted."""
+    _group(conn, group_id)
+    with conn:
+        conn.execute("UPDATE categories SET group_id = NULL WHERE group_id = ?", (group_id,))
+        conn.execute("DELETE FROM category_groups WHERE id = ?", (group_id,))
+
+
+def chosen_group(conn: sqlite3.Connection, choice: str, new_group_name: str = "") -> int | None:
+    """The group picked in a group dropdown: "" is No group, NEW_GROUP adds a
+    group named `new_group_name` (or uses the group that already has that name)."""
+    if choice != NEW_GROUP:
+        return int(choice) if choice else None
+    name = " ".join(new_group_name.split())
+    if not name:
+        raise CategoryError("Enter a name for the new group.")
+    existing = conn.execute("SELECT id FROM category_groups WHERE lower(name) = lower(?)", (name,)).fetchone()
+    return existing["id"] if existing else add_group(conn, name)
+
+
+def _checked_group_name(conn: sqlite3.Connection, name: str, ignore_id: int | None = None) -> str:
+    name = " ".join(name.split())
+    if not name:
+        raise CategoryError("Enter a name for the group.")
+    if conn.execute("SELECT 1 FROM category_groups WHERE lower(name) = lower(?) AND id IS NOT ?",
+                    (name, ignore_id)).fetchone():
+        raise CategoryError("A group with that name already exists.")
+    return name
+
+
+def _group(conn: sqlite3.Connection, group_id: int) -> sqlite3.Row:
+    found = conn.execute("SELECT * FROM category_groups WHERE id = ?", (group_id,)).fetchone()
+    if not found:
+        raise NotFound(f"no category group {group_id}")
+    return found
+
+
+# --- archiving and deleting categories ---------------------------------------
+#
+# An archived category is left out of categories() and so out of every
+# dropdown, the Categories table and future budgets. Transactions keep it, so
+# past months still show it. Only a category no transaction uses can be deleted.
+
+def archived_categories(conn: sqlite3.Connection) -> list[Category]:
+    rows = conn.execute(
+        """
+        SELECT c.id, c.name, c.type, c.group_id, g.name AS group_name
+        FROM categories c LEFT JOIN category_groups g ON g.id = c.group_id
+        WHERE c.archived = 1 ORDER BY lower(c.name)
+        """
+    ).fetchall()
+    return [Category(r["id"], r["name"], r["type"], r["group_id"], r["group_name"], True) for r in rows]
+
+
+def spending_categories(conn: sqlite3.Connection, include_archived: bool = False) -> list[Category]:
+    """Spending categories by group order, ungrouped last; `archived` says which
+    are archived. For the Budget page: an archived category has no future
+    budget, but a month where it has spending still shows it."""
+    rows = conn.execute(
+        """
+        SELECT c.id, c.name, c.type, c.group_id, g.name AS group_name, c.archived
+        FROM categories c LEFT JOIN category_groups g ON g.id = c.group_id
+        WHERE c.type = 'spending' AND (? OR c.archived = 0)
+        ORDER BY g.id IS NULL, g.position, g.id, c.id
+        """, (int(include_archived),)
+    ).fetchall()
+    return [Category(r["id"], r["name"], r["type"], r["group_id"], r["group_name"], bool(r["archived"]))
+            for r in rows]
+
+
+def categories_in_use(conn: sqlite3.Connection) -> set[int]:
+    """Ids of categories that at least one transaction (posted or pending) has."""
+    return {r[0] for r in conn.execute("SELECT DISTINCT category_id FROM transactions WHERE category_id IS NOT NULL")}
+
+
+def archive_category(conn: sqlite3.Connection, category_id: int) -> None:
+    _category(conn, category_id)
+    with conn:
+        conn.execute("UPDATE categories SET archived = 1 WHERE id = ?", (category_id,))
+
+
+def restore_category(conn: sqlite3.Connection, category_id: int) -> None:
+    _category(conn, category_id)
+    with conn:
+        conn.execute("UPDATE categories SET archived = 0 WHERE id = ?", (category_id,))
+
+
+def delete_category(conn: sqlite3.Connection, category_id: int) -> None:
+    """Delete a category no transaction uses. Raises CategoryError otherwise."""
+    _category(conn, category_id)
+    if category_id in categories_in_use(conn):
+        raise CategoryError("This category has transactions. Archive it instead.")
+    with conn:
+        conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))

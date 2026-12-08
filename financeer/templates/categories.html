@@ -5,13 +5,30 @@
   <h1 class="h4 m-0">Categories</h1>
   <span id="saved" class="text-success small" role="status"></span>
 </div>
+{# Each tab is its own address; switching tabs loads it fresh. #}
 <ul class="nav nav-tabs mb-3">
-  <li class="nav-item"><a class="nav-link active" aria-current="page" href="/categories">Categories</a></li>
+  {% for key, label in [("categories", "Categories"), ("groups", "Groups"), ("saved", "Saved categorizations")] %}
+  <li class="nav-item"><a class="nav-link{% if tab == key %} active{% endif %}" href="{{ tabs[key][0] }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}</a></li>
+  {% endfor %}
 </ul>
+{# Every change swaps in a fresh copy of the tab's content. #}
+{% if tab == "categories" %}
 <div style="max-width:1000px">
-  {# Every change swaps in a fresh copy of this table. #}
   <div id="categories-table">
   {% include "_categories_table.html" %}
   </div>
 </div>
+{% elif tab == "groups" %}
+<div style="max-width:520px">
+  <div id="groups-list">
+  {% include "_groups_list.html" %}
+  </div>
+</div>
+{% elif tab == "saved" %}
+<div style="max-width:1000px">
+  <div id="saved-categorizations">
+  {% include "_saved_categorizations.html" %}
+  </div>
+</div>
+{% endif %}
 {% endblock %}
