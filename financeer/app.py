@@ -5,7 +5,8 @@ can pass a temporary database and a fake Plaid. `clock` gives the current time
 (tests pass a fixed one). `main` is the `financeer`
 command: it reads the config and serves the app with uvicorn.
 """
-from contextlib import closing
+import asyncio
+from contextlib import asynccontextmanager, closing, suppress
 from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
@@ -15,7 +16,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from financeer import db, months, sync, transactions
+from financeer import daily, db, months, sync, transactions
 from financeer.plaid_adapter import PlaidAdapter
 
 PACKAGE_DIR = Path(__file__).parent
@@ -46,11 +47,31 @@ templates.env.filters.update(money=money, short_date=short_date, sync_time=sync_
 
 
 def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
-               clock: Callable[[], datetime] = datetime.now) -> FastAPI:
-    """`access_token` is the Plaid access token from the environment ("" if none)."""
-    db.migrate(db_path)
+               clock: Callable[[], datetime] = datetime.now,
+               daily_jobs_every: float | None = None) -> FastAPI:
+    """`access_token` is the Plaid access token from the environment ("" if none).
 
-    app = FastAPI(title="financeer", docs_url=None, redoc_url=None, openapi_url=None)
+    With `daily_jobs_every` (seconds), the running app checks that often for a
+    due daily sync and backup (see financeer/daily.py). Backups go in a
+    `backups` folder next to the database. Off by default, so tests only get
+    them when they ask.
+    """
+    db.migrate(db_path)
+    jobs = daily.DailyJobs(db_path, db_path.parent / "backups", plaid, access_token, clock)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if daily_jobs_every is None:
+            yield
+            return
+        task = asyncio.create_task(daily.run_forever(jobs, daily_jobs_every))
+        yield
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    app = FastAPI(title="financeer", docs_url=None, redoc_url=None, openapi_url=None,
+                  lifespan=lifespan)
     app.state.db_path = db_path
     app.state.plaid = plaid
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
@@ -106,5 +127,6 @@ def main() -> None:
 
     config = load_config()
     plaid = HttpPlaidAdapter(config.plaid_client_id, config.plaid_secret, config.plaid_env)
-    app = create_app(db_path=config.db_path, plaid=plaid, access_token=config.plaid_access_token)
+    app = create_app(db_path=config.db_path, plaid=plaid, access_token=config.plaid_access_token,
+                     daily_jobs_every=60)
     uvicorn.run(app, host=config.host, port=config.port)
