@@ -17,8 +17,10 @@ services:
       # Your time zone (an IANA name), so months and the daily sync follow
       # your local time; the container's own clock is UTC.
       TZ: ${TZ:-UTC}
-    # Run as your own user so the files in ./data belong to you.
-    user: "${FINANCEER_UID:-1000}:${FINANCEER_GID:-1000}"
+      # The app runs as this user, so the files in ./data belong to you.
+      # ./data is created on first start if it does not exist.
+      FINANCEER_UID: ${FINANCEER_UID:-1000}
+      FINANCEER_GID: ${FINANCEER_GID:-1000}
     volumes:
       - ./data:/data
     # Only reachable from this machine. `tailscale serve` makes it reachable
