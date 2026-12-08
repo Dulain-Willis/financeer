@@ -34,7 +34,7 @@ def set_display_name(client, plaid_id, display_name, month="2026-12"):
 
 
 def saved_categorizations(client) -> list[dict]:
-    return [r for r in rows(client.get("/categories").text) if r["id"].startswith("saved-")]
+    return [r for r in rows(client.get("/categories/saved").text) if r["id"].startswith("saved-")]
 
 
 def test_a_display_name_shows_on_every_transaction_with_the_key(client, fake_plaid):
