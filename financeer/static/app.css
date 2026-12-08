@@ -40,3 +40,12 @@ body { background: #f5f6f8; }
 .saved-note{font-size:.75rem;color:#6c757d;font-weight:400}
 .scope-step .preview{max-height:200px;overflow:auto}
 .scope-step .preview.dim{opacity:.55}
+/* Budget page (from prototypes/assets/app.css) */
+.bar-over { background: #dc3545 !important; }
+.bar-warn { background: #fd7e14 !important; }
+.progress { height: 14px; }
+.progress.lg { height: 22px; }
+.over-text { color: #dc3545; font-weight: 600; }
+.group-row td { background: #eef1f5; font-weight: 600; }
+.money-card .num { font-size: 1.6rem; font-weight: 700; }
+.money-card .num.amount-in { color: #157347; }
