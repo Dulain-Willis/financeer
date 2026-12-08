@@ -168,23 +168,46 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                                           transactions_context(conn, month, needs),
                                           headers={"HX-Trigger": json.dumps({"showToast": {"message": message}})})
 
+    @app.get("/transactions/{plaid_id}/scope")
+    def scope_step(request: Request, plaid_id: str, category_id: int | None = None, name: str | None = None):
+        """"How should this apply?" before choosing `category_id` (or adding a
+        category called `name`). 204 when nothing else would change: the page
+        then applies the choice to just this one without asking."""
+        with closing(db.connect(db_path)) as conn:
+            step = categorization.scope_step(conn, plaid_id, category_id, name)
+        if step is None:
+            return Response(status_code=204)
+        return templates.TemplateResponse(request, "_scope_step.html", {"step": step})
+
+    def bulk_message(change: categorization.BulkChange) -> str:
+        count = len(change.changed)
+        return f"{change.category_name} applied to {count} transaction{'' if count == 1 else 's'}"
+
     @app.post("/transactions/{plaid_id}/category")
     def choose_category(request: Request, plaid_id: str, category_id: int = Form(),
-                        month: str | None = None, needs: bool = False):
-        """Pick a category in a transaction's dropdown."""
+                        scope: str = Form(categorization.ONE), month: str | None = None, needs: bool = False):
+        """Pick a category in a transaction's dropdown, for just this one or for all like it."""
         with closing(db.connect(db_path)) as conn:
-            name = categorization.set_category(conn, plaid_id, category_id)
-            message = f"{name} set on {transactions.display_name(conn, plaid_id)}"
+            if scope == categorization.ALL:
+                message = bulk_message(categorization.apply_to_matching(conn, plaid_id, category_id))
+            else:
+                name = categorization.set_category(conn, plaid_id, category_id)
+                message = f"{name} set on {transactions.display_name(conn, plaid_id)}"
             return transactions_changed(request, conn, month, needs, message)
 
     @app.post("/transactions/{plaid_id}/new-category")
     def add_and_choose_category(request: Request, plaid_id: str, name: str = Form(""),
                                 type: str = Form(categorization.SPENDING), group_id: str = Form(""),
-                                month: str | None = None, needs: bool = False):
+                                scope: str = Form(categorization.ONE), month: str | None = None,
+                                needs: bool = False):
         """"+ Add category" in a transaction's dropdown: add it and use it."""
+        group = int(group_id) if group_id else None
         with closing(db.connect(db_path)) as conn:
-            name = categorization.set_new_category(conn, plaid_id, name, type, int(group_id) if group_id else None)
-            message = f"{name} set on {transactions.display_name(conn, plaid_id)}"
+            if scope == categorization.ALL:
+                message = bulk_message(categorization.apply_new_to_matching(conn, plaid_id, name, type, group))
+            else:
+                name = categorization.set_new_category(conn, plaid_id, name, type, group)
+                message = f"{name} set on {transactions.display_name(conn, plaid_id)}"
             return transactions_changed(request, conn, month, needs, message)
 
     @app.post("/transactions/{plaid_id}/suggestion")
@@ -219,7 +242,8 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         if request.method == "POST" and not error and not is_htmx:
             return RedirectResponse("/categories", status_code=303)
         context = {"section": "categories", "error": error,
-                   "categories": categorization.categories(conn), "groups": categorization.groups(conn)}
+                   "categories": categorization.categories(conn), "groups": categorization.groups(conn),
+                   "saved_categorizations": categorization.saved_categorizations(conn)}
         headers = {"HX-Trigger": json.dumps({"flashSaved": True})} if request.method == "POST" and not error else None
         return templates.TemplateResponse(request, "_categories_table.html" if is_htmx else "categories.html",
                                           context, status_code=422 if error else 200, headers=headers)
@@ -248,6 +272,18 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             except CategoryError as error:
                 return categories_page(request, conn, str(error))
             return categories_page(request, conn)
+
+    @app.post("/saved-categorizations/{saved_id}/delete")
+    def delete_saved_categorization(request: Request, saved_id: int):
+        """Delete on the Saved categorizations tab. Transactions keep their categories."""
+        with closing(db.connect(db_path)) as conn:
+            categorization.delete_saved_categorization(conn, saved_id)
+            if request.headers.get("HX-Request") != "true":
+                return RedirectResponse("/categories", status_code=303)
+            return templates.TemplateResponse(
+                request, "_saved_categorizations.html",
+                {"saved_categorizations": categorization.saved_categorizations(conn)},
+                headers={"HX-Trigger": json.dumps({"flashSaved": True})})
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request, synced: int | None = None):
