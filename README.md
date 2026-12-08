@@ -58,7 +58,7 @@ and HTTPS certificates enabled for your tailnet (admin console, DNS page,
 
     tailscale serve --bg 8000
 
-The app is then at `https://<machine-name>.<your-tailnet>.ts.net` from any
+(Use your `FINANCEER_PORT` instead of 8000 if you changed it.) The app is then at `https://<machine-name>.<your-tailnet>.ts.net` from any
 device on your tailnet, and only from there. `tailscale serve status` shows
 the address; `tailscale serve reset` turns it off. Do not use
 `tailscale funnel`, which would put the app on the public internet.
