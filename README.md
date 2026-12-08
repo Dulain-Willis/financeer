@@ -99,6 +99,7 @@ that are not already set:
 | `FINANCEER_DATA_DIR` | `data` | Folder for the SQLite database (git-ignored). Always `/data` in Docker |
 | `FINANCEER_HOST`, `FINANCEER_PORT` | `127.0.0.1`, `8000` | Where the app listens. In Docker, `FINANCEER_PORT` is the host port |
 | `FINANCEER_UID`, `FINANCEER_GID` | `1000` | Docker only: the user the container runs as |
+| `TZ` | the machine's (`UTC` in Docker) | Your time zone, e.g. `America/New_York`: month boundaries and the daily sync's day follow it |
 
 ## Code layout
 
@@ -108,6 +109,7 @@ that are not already set:
       db.py             SQLite connection and migrations
       migrations/       schema changes as numbered plain-SQL files (0001_*.sql, 0002_*.sql, ...)
       plaid_adapter.py  the only code that talks to Plaid
+      money.py          exact dollars <-> whole cents, and how amounts are shown
       connection.py     the bank connection: which token is in effect, Connect, slots, Reconnect
       templates/        Jinja2 pages; base.html holds the navigation
       static/app.css    the app's own CSS on top of Bootstrap
@@ -134,7 +136,10 @@ Run the whole test suite:
     uv run pytest
 
 Every test gets a fresh temporary database and a fake Plaid; no test touches
-the network or real data. HTTP tests use the `client` fixture; browser checks
+the network or real data. Tests go only through the app's HTTP interface (and
+the `financeer` command); the one deliberate exception is
+`tests/test_plaid_adapter.py`, which checks the real Plaid adapter's requests
+at the Plaid edge, where the fake cannot. HTTP tests use the `client` fixture; browser checks
 use `live_server`, `page` and `screenshot`. Browser-check screenshots go to
 `screenshots/`, which is git-ignored.
 If Chromium fails to start for a missing system library, the test says so and

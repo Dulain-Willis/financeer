@@ -41,7 +41,7 @@ def saved_categorizations(client) -> list[dict]:
 
 
 # Fake values shaped like the owner's real paycheck, Zelle and Venmo descriptions.
-PAY_1 = ("pay-1", dict(date="2026-11-14", amount="-2000", name="PAYROLL ACME CO PPD7731 ID 4412 ACH CREDIT"))
+PAY_1 = ("pay-1", dict(date="2026-11-01", amount="-2000", name="PAYROLL ACME CO PPD7731 ID 4412 ACH CREDIT"))
 PAY_2 = ("pay-2", dict(date="2026-12-01", amount="-2000", name="PAYROLL ACME CO PPD8810 ID 9915 ACH CREDIT"))
 PAY_3 = ("pay-3", dict(date="2026-12-12", amount="-2100", name="PAYROLL ACME CO PPD9004 ID 1207 ACH CREDIT"))
 ZELLE_1 = ("zel-1", dict(date="2026-12-02", amount="1450", name="JANE DOE PAYMENT ID 88123 ZELLE PAYMENT TO"))
@@ -86,8 +86,33 @@ def test_the_step_previews_the_others_with_the_same_key(client, fake_plaid):
     assert preview[0]["match"] == "Dec 1 · PAYROLL ACME CO PPD8810 ID 9915 ACH CREDIT +$2,000.00 now: none"
 
 
-def test_the_step_is_skipped_when_no_other_transaction_shares_the_key(client, fake_plaid):
+def test_with_no_other_transaction_the_step_offers_future_ones(client, fake_plaid):
     synced(client, fake_plaid, PAY_1, ZELLE_1)
+
+    step = scope_step(client, "zel-1", category_id=category_id(client, "Rent"))
+
+    assert step.status_code == 200
+    assert row(step.text, "scope")["also apply"] == "Also apply to future ones like it"
+    assert 'value="one" checked' in step.text  # "Just this one" stays the default
+    assert [r["id"] for r in rows(step.text) if r["id"].startswith("match-")] == []
+
+
+def test_a_saved_categorization_can_be_made_before_a_second_transaction_arrives(client, fake_plaid):
+    synced(client, fake_plaid, ZELLE_1)
+
+    response = choose(client, "zel-1", "Rent", "all")
+    synced(client, fake_plaid, ("zel-4", dict(date="2026-12-14", amount="1450",
+                                               name="JANE DOE PAYMENT ID 99001 ZELLE PAYMENT TO")))
+
+    assert toast(response) == "Rent applied to 1 transaction"
+    assert [(r["matching key"], r["category"]) for r in saved_categorizations(client)] == [
+        ("JANE DOE PAYMENT ID ZELLE PAYMENT TO", "Rent")]
+    assert row(listed(client), "zel-4")["category"] == "Rent"
+
+
+def test_the_step_is_skipped_when_also_apply_would_change_nothing(client, fake_plaid):
+    synced(client, fake_plaid, ZELLE_1)
+    choose(client, "zel-1", "Rent", "all")
 
     step = scope_step(client, "zel-1", category_id=category_id(client, "Rent"))
 

@@ -1,20 +1,27 @@
 """Change history: every category change on transactions, and its Undo.
 
-A change is recorded right after it is made, with each affected transaction's
-prior state (its category and whether that was set individually). A bulk
-change ("Also apply to the N others like it") also records the saved
-categorization it created, or the category that saved categorization had
-before. Undo puts all of that back exactly and keeps the entry, marked undone.
+Each category change the owner makes goes through this module, which makes
+the change and records it in one database transaction: either both happen
+or neither does. The record holds each affected transaction's prior state
+(its category and whether that was set individually). A bulk change ("Also
+apply to the N others like it") also records the saved categorization it
+created, or the category that saved categorization had before.
 
-History keeps category ids, so a category that history refers to can only be
-archived, never deleted (categorization.categories_in_use / delete_category).
+Undo puts that back and keeps the entry, marked undone. It never overwrites
+a later edit: a transaction whose category changed again since is left as it
+is, and Undo says how many were. Undoing a bulk change also reverts the
+transactions its saved categorization categorized in later syncs.
+
+History keeps category ids and names. A category that a change not yet
+undone refers to can only be archived, never deleted
+(categorization.categories_in_use / delete_category).
 """
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 
-from financeer import transactions
-from financeer.categorization import BulkChange, NotFound, PriorState
+from financeer import categorization, db, transactions
+from financeer.categorization import ALL, BulkChange, NotFound, PriorState
 
 BULK, SINGLE = "bulk", "single"
 
@@ -33,7 +40,128 @@ class Change:
     undone: bool
 
 
-def prior_state(conn: sqlite3.Connection, plaid_id: str) -> PriorState:
+@dataclass(frozen=True)
+class Made:
+    """A category change just made and recorded."""
+    change_id: int
+    kind: str  # BULK or SINGLE
+    category_name: str
+    transactions: int  # how many transactions it changed
+    transaction_name: str  # the list name of the transaction the owner changed
+
+
+# --- making a change -----------------------------------------------------------
+
+def choose_category(conn: sqlite3.Connection, plaid_id: str, category_id: int, scope: str,
+                    now: datetime) -> Made:
+    """A category picked in a transaction's dropdown, for just this one or (scope ALL) for all like it."""
+    with db.transaction(conn):
+        if scope == ALL:
+            return _record_bulk(conn, plaid_id, categorization.apply_to_matching(conn, plaid_id, category_id), now)
+        prior = _prior_state(conn, plaid_id)
+        categorization.set_category(conn, plaid_id, category_id)
+        return _record_single(conn, prior, now)
+
+
+def add_and_choose_category(conn: sqlite3.Connection, plaid_id: str, name: str, type: str, group: str,
+                            new_group_name: str, scope: str, now: datetime) -> Made:
+    """"+ Add category" in a transaction's dropdown: add it and use it."""
+    with db.transaction(conn):
+        if scope == ALL:
+            change = categorization.apply_new_to_matching(conn, plaid_id, name, type, group, new_group_name)
+            return _record_bulk(conn, plaid_id, change, now)
+        prior = _prior_state(conn, plaid_id)
+        categorization.set_new_category(conn, plaid_id, name, type, group, new_group_name)
+        return _record_single(conn, prior, now)
+
+
+def use_suggestion(conn: sqlite3.Connection, plaid_id: str, now: datetime) -> Made:
+    """The one-click choice of Plaid's suggested category."""
+    with db.transaction(conn):
+        prior = _prior_state(conn, plaid_id)
+        categorization.use_suggestion(conn, plaid_id)
+        return _record_single(conn, prior, now)
+
+
+# --- undo ------------------------------------------------------------------------
+
+def undo(conn: sqlite3.Connection, change_id: int, now: datetime) -> int:
+    """Put back every affected transaction's prior state and the saved
+    categorization, and mark the change undone. Undoing twice does nothing.
+
+    Only what still is as this change left it is put back: returns how many
+    transactions were left alone because they changed since."""
+    change = conn.execute("SELECT * FROM changes WHERE id = ?", (change_id,)).fetchone()
+    if not change:
+        raise NotFound(f"no change {change_id}")
+    if change["undone_at"]:
+        return 0
+    # What this change set on each transaction.
+    made = (change["category_id"], int(change["kind"] == SINGLE))
+    skipped = 0
+    with db.transaction(conn):
+        priors = conn.execute("SELECT * FROM change_prior_states WHERE change_id = ?", (change_id,)).fetchall()
+        for prior in priors:
+            # A pending transaction may have posted since: its posted row
+            # (pending_plaid_id = the pending one's id) is restored too.
+            for tx in conn.execute(
+                    "SELECT plaid_id, category_id, category_set_individually FROM transactions "
+                    "WHERE plaid_id = ? OR pending_plaid_id = ?", (prior["plaid_id"], prior["plaid_id"])):
+                if (tx["category_id"], tx["category_set_individually"]) != made:
+                    skipped += 1
+                    continue
+                conn.execute("UPDATE transactions SET category_id = ?, category_set_individually = ? "
+                             "WHERE plaid_id = ?",
+                             (prior["category_id"], prior["category_set_individually"], tx["plaid_id"]))
+        if change["kind"] == BULK:
+            _undo_saved_categorization(conn, change)
+        conn.execute("UPDATE changes SET undone_at = ? WHERE id = ?", (_iso(now), change_id))
+    return skipped
+
+
+def _undo_saved_categorization(conn: sqlite3.Connection, change: sqlite3.Row) -> None:
+    """Put the key's saved categorization back as it was, unless a later change
+    replaced it, and revert what it categorized during later syncs."""
+    key, category_id = change["matching_key"], change["category_id"]
+    previous = None if change["created_saved_categorization"] else change["previous_saved_category_id"]
+    # Transactions with the key that the saved categorization categorized after
+    # the change: not set individually, still in its category, and not part of
+    # the change itself.
+    conn.execute(
+        """
+        UPDATE transactions SET category_id = ?
+        WHERE matching_key = ? AND category_set_individually = 0 AND category_id = ?
+          AND plaid_id NOT IN (SELECT plaid_id FROM change_prior_states WHERE change_id = ?)
+          AND (pending_plaid_id IS NULL
+               OR pending_plaid_id NOT IN (SELECT plaid_id FROM change_prior_states WHERE change_id = ?))
+        """, (previous, key, category_id, change["id"], change["id"]))
+    if previous is None:
+        conn.execute("DELETE FROM saved_categorizations WHERE matching_key = ? AND category_id = ?",
+                     (key, category_id))
+    else:
+        conn.execute("UPDATE saved_categorizations SET category_id = ? WHERE matching_key = ? AND category_id = ?",
+                     (previous, key, category_id))
+
+
+# --- the Recent changes list -----------------------------------------------------
+
+def recent_changes(conn: sqlite3.Connection, limit: int = 20) -> list[Change]:
+    """The newest changes first, undone ones included."""
+    rows = conn.execute(
+        """
+        SELECT ch.*, COALESCE(c.name, ch.category_name) AS shown_category,
+               (SELECT COUNT(*) FROM change_prior_states p WHERE p.change_id = ch.id) AS transactions
+        FROM changes ch LEFT JOIN categories c ON c.id = ch.category_id
+        ORDER BY ch.id DESC LIMIT ?
+        """,
+        (limit,)).fetchall()
+    return [Change(r["id"], r["kind"], r["made_at"], r["shown_category"], r["transactions"], r["matching_key"],
+                   r["transaction_name"], r["transaction_date"], r["undone_at"] is not None) for r in rows]
+
+
+# --- recording -------------------------------------------------------------------
+
+def _prior_state(conn: sqlite3.Connection, plaid_id: str) -> PriorState:
     """A transaction's category now, read before a single change."""
     tx = conn.execute("SELECT category_id, category_set_individually FROM transactions WHERE plaid_id = ?",
                       (plaid_id,)).fetchone()
@@ -42,74 +170,28 @@ def prior_state(conn: sqlite3.Connection, plaid_id: str) -> PriorState:
     return PriorState(plaid_id, tx["category_id"], bool(tx["category_set_individually"]))
 
 
-def record_single(conn: sqlite3.Connection, prior: PriorState, now: datetime) -> int:
-    """Record a category set on one transaction (`prior` is from `prior_state`,
-    read before the change). Returns the change's id."""
-    tx = conn.execute("SELECT category_id, date FROM transactions WHERE plaid_id = ?",
+def _record_single(conn: sqlite3.Connection, prior: PriorState, now: datetime) -> Made:
+    tx = conn.execute("SELECT t.category_id, c.name AS category_name, t.date FROM transactions t "
+                      "JOIN categories c ON c.id = t.category_id WHERE t.plaid_id = ?",
                       (prior.plaid_id,)).fetchone()
     name = transactions.display_name(conn, prior.plaid_id)
-    with conn:
-        change_id = conn.execute(
-            "INSERT INTO changes (kind, made_at, category_id, transaction_name, transaction_date) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (SINGLE, _iso(now), tx["category_id"], name, tx["date"])).lastrowid
-        _record_prior_states(conn, change_id, [prior])
-    return change_id
+    change_id = conn.execute(
+        "INSERT INTO changes (kind, made_at, category_id, category_name, transaction_name, transaction_date) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (SINGLE, _iso(now), tx["category_id"], tx["category_name"], name, tx["date"])).lastrowid
+    _record_prior_states(conn, change_id, [prior])
+    return Made(change_id, SINGLE, tx["category_name"], 1, name)
 
 
-def record_bulk(conn: sqlite3.Connection, change: BulkChange, now: datetime) -> int:
-    """Record what an "Also apply" did. Returns the change's id."""
-    with conn:
-        change_id = conn.execute(
-            "INSERT INTO changes (kind, made_at, category_id, matching_key, created_saved_categorization, "
-            "previous_saved_category_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (BULK, _iso(now), change.category_id, change.matching_key,
-             int(change.previous_saved_category_id is None), change.previous_saved_category_id)).lastrowid
-        _record_prior_states(conn, change_id, change.changed)
-    return change_id
-
-
-def undo(conn: sqlite3.Connection, change_id: int, now: datetime) -> None:
-    """Put back every affected transaction's prior state and the saved
-    categorization, and mark the change undone. Undoing twice does nothing."""
-    change = conn.execute("SELECT * FROM changes WHERE id = ?", (change_id,)).fetchone()
-    if not change:
-        raise NotFound(f"no change {change_id}")
-    if change["undone_at"]:
-        return
-    with conn:
-        # A pending transaction may have posted since: its posted row
-        # (pending_plaid_id = the pending one's id) is restored too.
-        conn.execute(
-            """
-            UPDATE transactions
-            SET category_id = p.category_id, category_set_individually = p.category_set_individually
-            FROM change_prior_states p
-            WHERE p.change_id = ? AND (transactions.plaid_id = p.plaid_id OR transactions.pending_plaid_id = p.plaid_id)
-            """,
-            (change_id,))
-        if change["kind"] == BULK and change["created_saved_categorization"]:
-            conn.execute("DELETE FROM saved_categorizations WHERE matching_key = ?", (change["matching_key"],))
-        elif change["kind"] == BULK:
-            conn.execute(
-                "INSERT INTO saved_categorizations (matching_key, category_id) VALUES (?, ?) "
-                "ON CONFLICT (matching_key) DO UPDATE SET category_id = excluded.category_id",
-                (change["matching_key"], change["previous_saved_category_id"]))
-        conn.execute("UPDATE changes SET undone_at = ? WHERE id = ?", (_iso(now), change_id))
-
-
-def recent_changes(conn: sqlite3.Connection, limit: int = 20) -> list[Change]:
-    """The newest changes first, undone ones included."""
-    rows = conn.execute(
-        """
-        SELECT ch.*, c.name AS category_name,
-               (SELECT COUNT(*) FROM change_prior_states p WHERE p.change_id = ch.id) AS transactions
-        FROM changes ch JOIN categories c ON c.id = ch.category_id
-        ORDER BY ch.id DESC LIMIT ?
-        """,
-        (limit,)).fetchall()
-    return [Change(r["id"], r["kind"], r["made_at"], r["category_name"], r["transactions"], r["matching_key"],
-                   r["transaction_name"], r["transaction_date"], r["undone_at"] is not None) for r in rows]
+def _record_bulk(conn: sqlite3.Connection, plaid_id: str, change: BulkChange, now: datetime) -> Made:
+    change_id = conn.execute(
+        "INSERT INTO changes (kind, made_at, category_id, category_name, matching_key, "
+        "created_saved_categorization, previous_saved_category_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (BULK, _iso(now), change.category_id, change.category_name, change.matching_key,
+         int(change.previous_saved_category_id is None), change.previous_saved_category_id)).lastrowid
+    _record_prior_states(conn, change_id, change.changed)
+    return Made(change_id, BULK, change.category_name, len(change.changed),
+                transactions.display_name(conn, plaid_id))
 
 
 def _record_prior_states(conn: sqlite3.Connection, change_id: int, states: list[PriorState]) -> None:

@@ -11,16 +11,20 @@ removes the pending one and adds a posted one that points back at it; the
 posted one takes over the pending one's owner fields. A transaction still
 without a category then gets the saved categorization for its matching key,
 if there is one.
+
+A brand-new connection (Connect again after an existing one) re-sends the
+whole history with new Plaid ids. On its first sync, each posted transaction
+that matches one already here (same date, amount, name and original
+description; one to one) takes over that row, keeping the owner's fields, so
+nothing is imported twice. Anything that matches nothing is added.
 """
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 
-import httpx
-
-from financeer import categorization, connection
+from financeer import categorization, connection, db
 from financeer.matching import matching_key
-from financeer.plaid_adapter import LOGIN_REQUIRED, PlaidAdapter, PlaidError, PlaidTransaction
+from financeer.plaid_adapter import LOGIN_REQUIRED, UNREACHABLE, PlaidAdapter, PlaidError, PlaidTransaction
 
 
 @dataclass
@@ -34,24 +38,25 @@ class SyncResult:
 def sync(conn: sqlite3.Connection, plaid: PlaidAdapter, access_token: str, now: datetime) -> SyncResult:
     if not access_token:
         return _failed(conn, "No bank is connected yet, so there is nothing to sync.")
-    cursor = conn.execute("SELECT sync_cursor FROM connection").fetchone()["sync_cursor"]
+    state = conn.execute("SELECT sync_cursor, new_connection FROM connection").fetchone()
+    cursor = state["sync_cursor"]
     try:
         changes = plaid.sync_transactions(access_token, cursor)
     except PlaidError as error:
         if error.error_code == LOGIN_REQUIRED:
             connection.mark_login_required(conn, True)  # shows the Reconnect banner
         return _failed(conn, plaid_error_message(error))
-    except httpx.HTTPError:
-        return _failed(conn, "Could not reach Plaid. Check the internet connection and try again.")
 
-    with conn:  # one database transaction: all of it, or none of it
+    with db.transaction(conn):  # all of it, or none of it
+        if state["new_connection"]:
+            _take_over_existing_rows(conn, changes.added)
         for tx in changes.added + changes.modified:
             _upsert(conn, tx)
         for plaid_id in changes.removed:
             conn.execute("DELETE FROM transactions WHERE plaid_id = ?", (plaid_id,))
         conn.execute(
             "UPDATE connection SET sync_cursor = ?, last_synced_at = ?, last_sync_error = NULL, "
-            "login_required = 0",
+            "login_required = 0, new_connection = 0",
             # An empty cursor means Plaid isn't ready yet: keep the one we have.
             (changes.next_cursor or cursor, now.isoformat(timespec="seconds")),
         )
@@ -60,6 +65,8 @@ def sync(conn: sqlite3.Connection, plaid: PlaidAdapter, access_token: str, now: 
 
 
 def plaid_error_message(error: PlaidError) -> str:
+    if error.error_code == UNREACHABLE:
+        return "Could not reach Plaid. Check the internet connection and try again."
     if error.error_code == LOGIN_REQUIRED:
         return "Your bank login has expired. Reconnect the bank in Settings, then sync again."
     if error.error_code in ("INSTITUTION_DOWN", "INSTITUTION_NOT_RESPONDING"):
@@ -68,9 +75,32 @@ def plaid_error_message(error: PlaidError) -> str:
 
 
 def _failed(conn: sqlite3.Connection, message: str) -> SyncResult:
-    with conn:
+    with db.transaction(conn):
         conn.execute("UPDATE connection SET last_sync_error = ?", (message,))
     return SyncResult(error=message)
+
+
+def _take_over_existing_rows(conn: sqlite3.Connection, added: list[PlaidTransaction]) -> None:
+    """First sync after a brand-new connection: give each added posted
+    transaction that matches a row from the old connection that row, by
+    moving the row to the new Plaid id. _upsert then updates Plaid's fields
+    and leaves the owner's alone."""
+    resent = {tx.plaid_id for tx in added}
+    taken: set[int] = set()
+    for tx in added:
+        if tx.pending or conn.execute("SELECT 1 FROM transactions WHERE plaid_id = ?", (tx.plaid_id,)).fetchone():
+            continue
+        candidates = conn.execute(
+            "SELECT id, plaid_id FROM transactions WHERE pending = 0 AND date = ? AND amount_cents = ? "
+            "AND name = ? AND original_description IS ? ORDER BY id",
+            (tx.date, tx.amount_cents, tx.name, tx.original_description)).fetchall()
+        old = next((r for r in candidates if r["plaid_id"] not in resent and r["id"] not in taken), None)
+        if old is None:
+            continue
+        taken.add(old["id"])
+        conn.execute("UPDATE transactions SET plaid_id = ? WHERE id = ?", (tx.plaid_id, old["id"]))
+        # Undo finds transactions by Plaid id.
+        conn.execute("UPDATE change_prior_states SET plaid_id = ? WHERE plaid_id = ?", (tx.plaid_id, old["plaid_id"]))
 
 
 def _upsert(conn: sqlite3.Connection, tx: PlaidTransaction) -> None:

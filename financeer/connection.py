@@ -19,8 +19,7 @@ web layer a `ConnectionStatus`, which holds no token.
 import sqlite3
 from dataclasses import dataclass
 
-import httpx
-
+from financeer import db
 from financeer.plaid_adapter import LOGIN_REQUIRED, PlaidAdapter, PlaidError
 
 
@@ -79,15 +78,17 @@ def store_new_connection(conn: sqlite3.Connection, plaid: PlaidAdapter, env_toke
                          public_token: str) -> None:
     """Swap Plaid Link's public token for an access token and store it.
 
-    The new connection syncs from the start, so the old cursor is dropped.
+    The new connection syncs from the start, so the old cursor is dropped
+    and the next sync is marked as the first one after a brand-new connection
+    (see sync: it matches the re-sent history to the transactions already here).
     """
     if env_token:
         raise ConnectionRefused("The app uses the access token from the environment (PLAID_ACCESS_TOKEN).")
     token = plaid.exchange_public_token(public_token)
-    with conn:
+    with db.transaction(conn):
         conn.execute(
             "UPDATE connection SET access_token = ?, sync_cursor = '', last_sync_error = NULL, "
-            "login_required = 0, institution_name = NULL",
+            "login_required = 0, institution_name = NULL, new_connection = 1",
             (token,),
         )
     check_with_plaid(conn, plaid, env_token)
@@ -95,12 +96,12 @@ def store_new_connection(conn: sqlite3.Connection, plaid: PlaidAdapter, env_toke
 
 def mark_reconnected(conn: sqlite3.Connection) -> None:
     """Update mode finished: the owner signed in again. The token itself is unchanged."""
-    with conn:
+    with db.transaction(conn):
         conn.execute("UPDATE connection SET login_required = 0")
 
 
 def mark_login_required(conn: sqlite3.Connection, required: bool) -> None:
-    with conn:
+    with db.transaction(conn):
         conn.execute("UPDATE connection SET login_required = ?", (int(required),))
 
 
@@ -118,9 +119,7 @@ def check_with_plaid(conn: sqlite3.Connection, plaid: PlaidAdapter, env_token: s
         if error.error_code == LOGIN_REQUIRED:
             mark_login_required(conn, True)
         return
-    except httpx.HTTPError:
-        return
-    with conn:
+    with db.transaction(conn):
         conn.execute("UPDATE connection SET institution_name = coalesce(?, institution_name), login_required = ?",
                      (item.institution_name, int(item.error_code == LOGIN_REQUIRED)))
 

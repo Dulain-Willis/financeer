@@ -75,3 +75,15 @@ def test_plaid_errors_do_not_carry_the_keys(plaid_calls):
         adapter().get_item("access-fake")
     assert raised.value.error_code == "ITEM_LOGIN_REQUIRED"
     assert FAKE_SECRET not in str(raised.value) and "access-fake" not in str(raised.value)
+
+
+def test_an_unreachable_plaid_is_a_plaid_error_without_the_keys(monkeypatch):
+    def unreachable(url, json, timeout):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(httpx, "post", unreachable)
+
+    with pytest.raises(PlaidError) as raised:
+        adapter().sync_transactions("access-fake", "")
+    assert raised.value.error_code == "PLAID_UNREACHABLE"
+    assert FAKE_SECRET not in str(raised.value) and "access-fake" not in str(raised.value)

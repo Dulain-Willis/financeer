@@ -139,3 +139,20 @@ def test_no_secret_is_baked_into_the_image(project):
         capture_output=True, text=True,
     )
     assert grep.returncode == 1, grep.stdout  # 1 = no file contains it
+
+
+def test_the_owners_time_zone_from_the_environment_file_sets_the_days(project):
+    """UTC+14 is always a day or more ahead of UTC-12: the daily backup's date shows the zone is used."""
+    with (project.folder / ".env").open("a") as env:
+        env.write("TZ=Etc/GMT-14\n")  # POSIX sign: this is UTC+14
+    project.up()
+    local_today = project.python(
+        "import datetime; print((datetime.datetime.now(datetime.timezone.utc)"
+        " + datetime.timedelta(hours=14)).date())").strip()
+
+    deadline = time.monotonic() + 30
+    backups = []
+    while time.monotonic() < deadline and not backups:
+        backups = sorted(p.name for p in (project.folder / "data" / "backups").glob("financeer-*.db"))
+        time.sleep(0.5)
+    assert backups == [f"financeer-{local_today}.db"]

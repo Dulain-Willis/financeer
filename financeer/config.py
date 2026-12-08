@@ -6,7 +6,10 @@ file, so `PLAID_ENV=sandbox uv run financeer` behaves as expected.
 """
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from typing import Callable
+from zoneinfo import ZoneInfo
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DOTENV_PATH = PROJECT_ROOT / ".env"
@@ -22,6 +25,7 @@ class Config:
     data_dir: Path
     host: str
     port: int
+    time_zone: str  # the owner's IANA time zone, e.g. America/New_York; "" = the machine's
 
     @property
     def db_path(self) -> Path:
@@ -59,4 +63,15 @@ def load_config(environ=os.environ, dotenv_path: Path = DOTENV_PATH) -> Config:
         data_dir=data_dir,
         host=environ.get("FINANCEER_HOST", "127.0.0.1"),
         port=int(environ.get("FINANCEER_PORT", "8000")),
+        time_zone=environ.get("TZ", ""),
     )
+
+
+def local_clock(time_zone: str) -> Callable[[], datetime]:
+    """The app's clock: the current time in the owner's time zone, so months
+    and the daily sync's day follow local time even where the machine runs
+    on UTC (as a Docker container does). An unknown zone stops the app at start."""
+    if not time_zone:
+        return datetime.now
+    zone = ZoneInfo(time_zone)
+    return lambda: datetime.now(zone).replace(tzinfo=None)

@@ -15,6 +15,8 @@ from typing import Protocol
 
 import httpx
 
+from financeer import money
+
 PLAID_HOSTS = {
     "production": "https://production.plaid.com",
     "sandbox": "https://sandbox.plaid.com",
@@ -26,9 +28,13 @@ LOGIN_REQUIRED = "ITEM_LOGIN_REQUIRED"
 # Plaid asks to restart the whole update when the data changed while paging.
 MUTATION_DURING_PAGINATION = "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION"
 
+# Not one of Plaid's codes: Plaid could not be reached (no network, timeout, ...).
+UNREACHABLE = "PLAID_UNREACHABLE"
+
 
 class PlaidError(Exception):
-    """Plaid answered with an error, e.g. error_code ITEM_LOGIN_REQUIRED."""
+    """Plaid answered with an error, e.g. error_code ITEM_LOGIN_REQUIRED, or
+    could not be reached (error_code UNREACHABLE). The only error the adapter raises."""
 
     def __init__(self, error_code: str | None, error_type: str | None = None,
                  error_message: str | None = None, display_message: str | None = None):
@@ -74,7 +80,7 @@ class TransactionChanges:
 
 
 class PlaidAdapter(Protocol):
-    """What the app needs from Plaid. Methods raise PlaidError or httpx.HTTPError on failure."""
+    """What the app needs from Plaid. Methods raise PlaidError on any failure."""
 
     def create_link_token(self, access_token: str | None = None, redirect_uri: str | None = None) -> str:
         """A token that opens Plaid Link in the browser.
@@ -93,7 +99,7 @@ class PlaidAdapter(Protocol):
     def sync_transactions(self, access_token: str, cursor: str) -> TransactionChanges:
         """All transactions added, modified and removed since `cursor` ("" = all history).
 
-        Raises PlaidError or httpx.HTTPError on failure.
+        Raises PlaidError on failure.
         """
 
 
@@ -109,7 +115,7 @@ def parse_transaction(raw: dict) -> PlaidTransaction:
         plaid_id=raw["transaction_id"],
         date=raw["date"],
         authorized_date=raw.get("authorized_date"),
-        amount_cents=-to_cents(raw["amount"]),
+        amount_cents=-money.to_cents(raw["amount"]),
         name=raw.get("name") or "",
         original_description=raw.get("original_description"),
         merchant_name=raw.get("merchant_name"),
@@ -119,16 +125,6 @@ def parse_transaction(raw: dict) -> PlaidTransaction:
         pending=bool(raw.get("pending")),
         pending_plaid_id=raw.get("pending_transaction_id"),
     )
-
-
-def to_cents(amount) -> int:
-    """12.34 -> 1234, 45 -> 4500. Takes a Decimal or int, never a float."""
-    if isinstance(amount, float):
-        raise TypeError("amounts must be parsed as Decimal, not float")
-    cents = Decimal(amount) * 100
-    if cents != cents.to_integral_value():
-        raise ValueError(f"amount has more than 2 decimals: {amount}")
-    return int(cents)
 
 
 class HttpPlaidAdapter:
@@ -144,8 +140,13 @@ class HttpPlaidAdapter:
     def _post(self, path: str, body: dict) -> dict:
         """POST to a Plaid endpoint with the app's keys and return the JSON reply."""
         payload = {"client_id": self._client_id, "secret": self._secret, **body}
-        response = httpx.post(self._base_url + path, json=payload, timeout=60)
-        data = decode_json(response.text)
+        try:
+            response = httpx.post(self._base_url + path, json=payload, timeout=60)
+            data = decode_json(response.text)
+        except (httpx.HTTPError, ValueError):
+            # Unreachable, or an answer that isn't Plaid's JSON. The message
+            # names neither the keys nor the token.
+            raise PlaidError(UNREACHABLE, error_message=f"no usable answer from Plaid for {path}") from None
         if response.status_code != 200:
             raise PlaidError(data.get("error_code"), data.get("error_type"),
                              data.get("error_message"), data.get("display_message"))

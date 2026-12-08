@@ -14,6 +14,9 @@ services:
       FINANCEER_HOST: 0.0.0.0
       FINANCEER_PORT: "8000"
       FINANCEER_DATA_DIR: /data
+      # Your time zone (an IANA name), so months and the daily sync follow
+      # your local time; the container's own clock is UTC.
+      TZ: ${TZ:-UTC}
     # Run as your own user so the files in ./data belong to you.
     user: "${FINANCEER_UID:-1000}:${FINANCEER_GID:-1000}"
     volumes:

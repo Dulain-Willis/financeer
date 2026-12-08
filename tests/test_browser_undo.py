@@ -2,7 +2,7 @@
 and the Recent changes list (Undo after leaving and returning to the page)."""
 from playwright.sync_api import expect
 
-from tests.test_browser_categorize import settled, tx_row
+from tests.test_browser_categorize import just_this_one, settled, tx_row
 from tests.test_browser_saved_categorizations import arrange_bank, pick
 
 
@@ -42,6 +42,7 @@ def test_undo(live_server, page, screenshot, fake_plaid):
 
     # A single change, then leave the page and come back: undo it from Recent changes.
     pick(page, "tx-rent", "Rent")
+    just_this_one(page)
     expect(tx_row(page, "tx-rent").locator(".cat-btn")).to_have_text("Rent")
     page.goto(live_server + "/settings")
     page.goto(live_server + "/transactions")

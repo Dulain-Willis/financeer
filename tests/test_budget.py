@@ -103,7 +103,7 @@ def test_the_need_a_category_message_counts_posted_transactions_and_links_to_the
         ("b", "2026-12-04", "20.50", "SHOP B", None),
         ("c", "2026-12-05", "-10", "SOMEONE PAID ME", None),
         ("d", "2026-12-06", "5", "SHOP D", "Groceries"),
-        ("old", "2026-11-06", "7", "SHOP OLD", None),
+        ("old", "2026-11-01", "7", "SHOP OLD", None),  # November is a full month
     ])
     fake_plaid.add("p", date="2026-12-14", amount="3", name="PENDING SHOP", pending=True)
     client.post("/sync")
@@ -157,7 +157,7 @@ def test_a_category_budget_is_set_on_the_categories_page(client, fake_plaid):
 def test_changing_a_category_budget_changes_the_current_and_future_months_only(client_on_clock, clock, fake_plaid):
     client = client_on_clock
     bank(client, fake_plaid, [
-        ("oct", "2026-10-04", "100", "MARKET 1", "Groceries"),
+        ("oct", "2026-10-01", "100", "MARKET 1", "Groceries"),
         ("nov", "2026-11-04", "100", "MARKET 2", "Groceries"),
         ("dec", "2026-12-04", "100", "MARKET 3", "Groceries"),
     ])
@@ -211,7 +211,7 @@ def test_spending_past_a_budget_is_over_budget(client, fake_plaid):
 
 
 def test_an_archived_category_shows_only_in_months_where_it_has_spending(client, fake_plaid):
-    bank(client, fake_plaid, [("gift", "2026-11-07", "30", "GIFT SHOP", "Gifts")])
+    bank(client, fake_plaid, [("gift", "2026-11-01", "30", "GIFT SHOP", "Gifts")])
     gifts = category_id(client, "Gifts")
     client.post(f"/categories/{gifts}/archive")
 
@@ -266,3 +266,49 @@ def test_the_month_picker_offers_full_months_and_the_current_one(client, fake_pl
     offered = re.findall(r'<option value="(\d{4}-\d\d)"', html)
     assert offered == ["2026-12", "2026-11", "2026-10"]  # September started mid-month
     assert '<option value="2026-12" selected>December 2026</option>' in html
+
+
+def test_an_archived_categorys_budget_stops_counting_from_its_archive_month(client_on_clock, clock, fake_plaid):
+    client = client_on_clock
+    bank(client, fake_plaid, [("oct", "2026-10-01", "40", "GIFT SHOP 1", "Gifts"),
+                              ("dec", "2026-12-04", "10", "GIFT SHOP 2", "Gifts"),
+                              ("groc", "2026-12-05", "60", "MARKET", "Groceries")])
+    clock.now = datetime(2026, 10, 10, 9, 0)
+    set_budget(client, "Gifts", "50")
+    set_budget(client, "Groceries", "100")
+    clock.now = datetime(2026, 11, 20, 9, 0)  # archived in November
+    gifts = category_id(client, "Gifts")
+    client.post(f"/categories/{gifts}/archive")
+    clock.now = datetime(2026, 12, 15, 9, 0)
+
+    october, december = budget_page(client, "2026-10"), budget_page(client, "2026-12")
+
+    assert row(october, f"category-{gifts}")["planned"] == "$50.00"  # past months keep it
+    assert row(october, "totals")["budget-planned"] == "$150.00"
+    assert f'data-row="category-{gifts}"' not in budget_page(client, "2026-11")  # no spending there
+    assert row(december, f"category-{gifts}")["spent"] == "$10.00"
+    assert row(december, f"category-{gifts}")["planned"] == "—"
+    assert row(december, "totals")["budget-planned"] == "$100.00"
+
+
+@pytest.mark.parametrize("month", ["2026-09", "2026-08", "2031-01", "nonsense"])
+def test_a_month_that_is_not_offered_shows_the_current_month(client, fake_plaid, month):
+    """History starts mid-September: September is partial, August and 2031 have no history."""
+    bank(client, fake_plaid, [("a", "2026-09-14", "5", "SHOP", None), ("b", "2026-12-03", "7", "SHOP", None)])
+
+    budget = budget_page(client, month)
+    listed = client.get(f"/transactions?month={month}").text
+
+    assert '<option value="2026-12" selected>December 2026</option>' in budget
+    assert row(budget, "needs")["message"] == "1 transaction ($7.00) needs a category"
+    assert '<option value="2026-12" selected>December 2026</option>' in listed
+    assert [r["id"] for r in rows(listed)] == ["b"]
+
+
+def test_a_new_income_category_with_a_budget_is_refused_whole(client):
+    rejected = client.post("/categories", headers=HX,
+                           data={"name": "Bonus", "type": "income", "group_id": "", "budget": "100"})
+
+    assert rejected.status_code == 422
+    assert "Only Spending categories have a budget." in rejected.text
+    assert "Bonus" not in [r.get("name") for r in rows(client.get("/categories").text)]

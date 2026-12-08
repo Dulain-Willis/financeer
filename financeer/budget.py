@@ -19,9 +19,9 @@ categories that have one; a category with no budget shows its spending only
 """
 import sqlite3
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
 
-from financeer.categorization import INCOME, CategoryError, NotFound, spending_categories
+from financeer import categorization, db, money
+from financeer.categorization import INCOME, NEEDS_CATEGORY, SPENDING, CategoryError
 
 WARN_AT = 0.9  # a bar turns orange at 90% of its budget
 
@@ -100,15 +100,16 @@ def month_budget(conn: sqlite3.Connection, month: str) -> MonthBudget:
     totals = conn.execute(
         """
         SELECT
-          SUM(CASE WHEN c.type = 'income' THEN t.amount_cents
+          SUM(CASE WHEN c.type = :income THEN t.amount_cents
                    WHEN c.id IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS money_in,
-          SUM(CASE WHEN c.type = 'spending' THEN -t.amount_cents
+          SUM(CASE WHEN c.type = :spending THEN -t.amount_cents
                    WHEN c.id IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS money_out,
-          SUM(c.id IS NULL) AS needs_count,
-          SUM(CASE WHEN c.id IS NULL THEN abs(t.amount_cents) ELSE 0 END) AS needs_cents
+          SUM({NEEDS_CATEGORY}) AS needs_count,
+          SUM(CASE WHEN {NEEDS_CATEGORY} THEN abs(t.amount_cents) ELSE 0 END) AS needs_cents
         FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
-        WHERE t.pending = 0 AND substr(t.date, 1, 7) = ?
-        """, (month,)).fetchone()
+        WHERE t.pending = 0 AND substr(t.date, 1, 7) = :month
+        """.format(NEEDS_CATEGORY=NEEDS_CATEGORY),
+        {"income": INCOME, "spending": SPENDING, "month": month}).fetchone()
     pending = conn.execute("SELECT COUNT(*) FROM transactions WHERE pending = 1 AND substr(date, 1, 7) = ?",
                            (month,)).fetchone()[0]
     spent = {r["category_id"]: -r["total"] for r in conn.execute(
@@ -120,13 +121,15 @@ def month_budget(conn: sqlite3.Connection, month: str) -> MonthBudget:
     budgets = category_budgets(conn, month)
 
     groups: dict[str, list[CategoryLine]] = {}
-    for c in spending_categories(conn, include_archived=True):
-        if c.archived and c.id not in spent:
-            continue  # archived categories show only in months where they have transactions
-        amount = budgets.get(c.id)
+    for c in categorization.spending_categories(conn, include_archived=True):
+        # Archived in this month or before (None: when is not known, so always).
+        archived = c.archived and (c.archived_from is None or c.archived_from <= month)
+        if archived and c.id not in spent:
+            continue  # from its archive month on, it shows only in months where it has transactions
+        amount = None if archived else budgets.get(c.id)  # and its budget no longer counts
         line = CategoryLine(spent_cents=spent.get(c.id, 0), budget_cents=amount,
                             budgeted_spent_cents=spent.get(c.id, 0) if amount is not None else 0,
-                            id=c.id, name=c.name, archived=c.archived)
+                            id=c.id, name=c.name, archived=archived)
         groups.setdefault(c.group_name or "No group", []).append(line)
     group_lines = [GroupLine(name=name, categories=tuple(lines), **_sum(lines)) for name, lines in groups.items()]
 
@@ -167,9 +170,9 @@ def set_category_budget(conn: sqlite3.Connection, category_id: int, amount: str,
     months keep theirs. `amount` is what the owner typed ("250", "$1,200.50");
     empty or 0 means no budget. Raises BudgetError for anything else."""
     cents = parse_amount(amount)
-    if _category_type(conn, category_id) == INCOME and cents is not None:
+    if categorization.category(conn, category_id).type == INCOME and cents is not None:
         raise BudgetError("Only Spending categories have a budget.")
-    with conn:
+    with db.transaction(conn):
         conn.execute(
             """
             INSERT INTO category_budgets (category_id, effective_from, amount_cents) VALUES (?, ?, ?)
@@ -177,17 +180,24 @@ def set_category_budget(conn: sqlite3.Connection, category_id: int, amount: str,
             """, (category_id, current_month, cents))
 
 
-def clear_if_income(conn: sqlite3.Connection, category_id: int, current_month: str) -> None:
-    """A category that became an Income category has no budget from now on."""
-    if _category_type(conn, category_id) == INCOME and category_id in category_budgets(conn, current_month):
-        set_category_budget(conn, category_id, "", current_month)
+def add_category(conn: sqlite3.Connection, name: str, type: str, group: str, new_group_name: str,
+                 amount: str, current_month: str) -> int:
+    """A new category from the Categories table, with its monthly budget. If the
+    category or the amount is refused, nothing is added."""
+    with db.transaction(conn):
+        category_id = categorization.add_category(conn, name, type, group, new_group_name)
+        set_category_budget(conn, category_id, amount, current_month)
+        return category_id
 
 
-def _category_type(conn: sqlite3.Connection, category_id: int) -> str:
-    found = conn.execute("SELECT type FROM categories WHERE id = ?", (category_id,)).fetchone()
-    if not found:
-        raise NotFound(f"no category {category_id}")
-    return found["type"]
+def update_category(conn: sqlite3.Connection, category_id: int, name: str, type: str, group: str,
+                    new_group_name: str, current_month: str) -> None:
+    """Edit a category in the Categories table. One that becomes an Income
+    category has no budget from `current_month` on: Income has no budget."""
+    with db.transaction(conn):
+        categorization.update_category(conn, category_id, name, type, group, new_group_name)
+        if type == INCOME and category_id in category_budgets(conn, current_month):
+            set_category_budget(conn, category_id, "", current_month)
 
 
 def parse_amount(text: str) -> int | None:
@@ -196,10 +206,9 @@ def parse_amount(text: str) -> int | None:
     if not text:
         return None
     try:
-        dollars = Decimal(text)
-    except InvalidOperation:
+        cents = money.to_cents(text)
+    except ValueError:
         raise BudgetError("Enter an amount like 250 or 12.50.") from None
-    if not dollars.is_finite() or dollars < 0 or dollars != dollars.quantize(Decimal("0.01")):
+    if cents < 0:
         raise BudgetError("Enter an amount like 250 or 12.50.")
-    cents = int(dollars * 100)
     return cents or None

@@ -1,7 +1,7 @@
 """Browser check: Category groups, "+ New group", archiving, restoring and deleting."""
 from playwright.sync_api import expect
 
-from tests.test_browser_categorize import settled, tx_row
+from tests.test_browser_categorize import just_this_one, settled, tx_row
 
 
 def category_row(page, name):
@@ -14,6 +14,7 @@ def test_new_group_archive_restore_and_delete(live_server, page, screenshot, fak
     page.get_by_role("button", name="Refresh now").click()
     tx_row(page, "tx-power").locator(".cat-btn").click()
     page.locator(".cat-pop").get_by_role("option", name="Utilities").click()
+    just_this_one(page)
     expect(tx_row(page, "tx-power").locator(".cat-btn")).to_have_text("Utilities")
 
     page.goto(live_server + "/categories")
@@ -137,6 +138,7 @@ def test_new_group_from_a_transaction(live_server, page, screenshot, fake_plaid)
     form.get_by_label("New group name").fill("Health")
     screenshot("new-group")
     form.get_by_role("button", name="Add and use").click()
+    just_this_one(page)
     expect(tx_row(page, "tx-gym").locator(".cat-btn")).to_have_text("Gym")
 
     tx_row(page, "tx-gym").locator(".cat-btn").click()

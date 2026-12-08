@@ -110,17 +110,19 @@ function replaceTransactionList(html) {
 }
 
 // Chooses a category for one transaction (the single place a pick is posted).
-// `fields` is {category_id}, or {name, type, group_id} for a new category.
-// When other transactions share the matching key, first asks "How should this
-// apply?" (Just this one / Also apply to the N others like it). Swaps in the
-// updated list. Returns "" when it worked or was cancelled, else why it was rejected.
+// `fields` is {category_id}, or {name, type, group_id, new_group_name} for a new category.
+// First asks "How should this apply?" (Just this one / Also apply to the N
+// others like it, or to future ones like it). The server checks a new category
+// before the step opens, so a refusal shows in the "+ Add category" form.
+// Swaps in the updated list. Returns "" when it worked or was cancelled, else
+// why it was rejected (also shown in a toast if the form has closed by then).
 async function chooseCategory(transactionUrl, listQuery, fields) {
-  var choice = fields.category_id ? { category_id: fields.category_id } : { name: fields.name };
+  var choice = fields.category_id ? { category_id: fields.category_id } : fields;
   var step = await fetch(transactionUrl + "/scope?" + new URLSearchParams(choice));
   if (step.status === 422) return (await step.text()) || "Something went wrong.";
   if (!step.ok) return "Something went wrong.";
   var scope = "one";
-  if (step.status === 200) {  // 204: nothing else shares the key, so nothing to ask
+  if (step.status === 200) {  // 204: "Also apply" would change nothing, so nothing to ask
     closePopover();
     scope = await askScope(await step.text());
     if (!scope) return "";  // cancelled
@@ -131,7 +133,11 @@ async function chooseCategory(transactionUrl, listQuery, fields) {
     headers: { "HX-Request": "true" },
     body: new URLSearchParams(Object.assign({ scope: scope }, fields)),
   });
-  if (!response.ok) return (await response.text()) || "Something went wrong.";
+  if (!response.ok) {
+    var why = (await response.text()) || "Something went wrong.";
+    if (!popover) showToast({ message: why });
+    return why;
+  }
   replaceTransactionList(await response.text());
   runTriggers(response);
   return "";
@@ -147,7 +153,7 @@ function askScope(html) {
   var preview = body.querySelector(".preview");
   body.querySelectorAll("[name=scope]").forEach(function (radio) {
     radio.addEventListener("change", function () {
-      preview.classList.toggle("dim", body.querySelector("[name=scope]:checked").value !== "all");
+      if (preview) preview.classList.toggle("dim", body.querySelector("[name=scope]:checked").value !== "all");
     });
   });
   var showAll = body.querySelector(".show-all");
