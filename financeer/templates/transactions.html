@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% from "_empty_state.html" import empty_state %}
+{% block title %}Transactions{% endblock %}
+{% block content %}
+<h1 class="h4 mb-3">Transactions</h1>
+{{ empty_state("bi-list-ul", "No transactions yet",
+   "Transactions from your bank appear here after the first sync.") }}
+{% endblock %}

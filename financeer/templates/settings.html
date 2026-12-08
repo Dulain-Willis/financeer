@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% from "_empty_state.html" import empty_state %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<h1 class="h4 mb-3">Settings</h1>
+<div style="max-width: 720px">
+{{ empty_state("bi-bank", "Bank connection",
+   "Connection status and the last sync time will show here.") }}
+</div>
+{% endblock %}

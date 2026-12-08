@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% from "_empty_state.html" import empty_state %}
+{% block title %}Budget{% endblock %}
+{% block content %}
+<h1 class="h4 mb-3">Budget</h1>
+{{ empty_state("bi-pie-chart", "No transactions yet",
+   "Once your bank is connected and synced, each month's spending against your Category budgets shows here.") }}
+{% endblock %}
