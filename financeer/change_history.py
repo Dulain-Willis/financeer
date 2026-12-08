@@ -13,6 +13,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 
+from financeer import transactions
 from financeer.categorization import BulkChange, NotFound, PriorState
 
 BULK, SINGLE = "bulk", "single"
@@ -44,13 +45,14 @@ def prior_state(conn: sqlite3.Connection, plaid_id: str) -> PriorState:
 def record_single(conn: sqlite3.Connection, prior: PriorState, now: datetime) -> int:
     """Record a category set on one transaction (`prior` is from `prior_state`,
     read before the change). Returns the change's id."""
-    tx = conn.execute("SELECT category_id, date, COALESCE(merchant_name, name) AS list_name "
-                      "FROM transactions WHERE plaid_id = ?", (prior.plaid_id,)).fetchone()
+    tx = conn.execute("SELECT category_id, date FROM transactions WHERE plaid_id = ?",
+                      (prior.plaid_id,)).fetchone()
+    name = transactions.display_name(conn, prior.plaid_id)
     with conn:
         change_id = conn.execute(
             "INSERT INTO changes (kind, made_at, category_id, transaction_name, transaction_date) "
             "VALUES (?, ?, ?, ?, ?)",
-            (SINGLE, _iso(now), tx["category_id"], tx["list_name"], tx["date"])).lastrowid
+            (SINGLE, _iso(now), tx["category_id"], name, tx["date"])).lastrowid
         _record_prior_states(conn, change_id, [prior])
     return change_id
 

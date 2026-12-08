@@ -223,3 +223,12 @@ def test_undo_reaches_the_posted_transaction_that_replaced_a_pending_one(client,
     client.post(toast(response)["undo"], headers={"HX-Request": "true"})
 
     assert category_state(client, "shop-posted") == ("Choose a category...", NONE)
+
+
+def test_recent_changes_names_a_transaction_by_its_display_name(client, fake_plaid):
+    synced(client, fake_plaid, SHOP)
+    client.post("/transactions/shop-1/display-name?month=2026-12", data={"display_name": "Book Nook"},
+                headers={"HX-Request": "true"})
+    choose(client, "shop-1", "Gifts")
+
+    assert recent_changes(client)[0]["text"] == "Set Gifts on Book Nook (Dec 8)"
