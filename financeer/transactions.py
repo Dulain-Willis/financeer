@@ -2,7 +2,7 @@
 import sqlite3
 from dataclasses import dataclass
 
-from financeer.categorization import SuggestionChoice, suggestion_choice
+from financeer.categorization import NEEDS_CATEGORY, SuggestionChoice, suggestion_choice
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,7 @@ def transactions_in_month(conn: sqlite3.Connection, month: str, needs_category: 
     """The month's transactions, newest first. `month` is "YYYY-MM".
     With `needs_category`, only posted transactions that have no category."""
     rows = conn.execute(
-        """
+        f"""
         SELECT t.*, c.name AS category_name, d.name AS display_name,
                (SELECT COUNT(*) FROM transactions o
                 WHERE o.matching_key = t.matching_key AND o.id != t.id) AS others_with_key,
@@ -49,7 +49,7 @@ def transactions_in_month(conn: sqlite3.Connection, month: str, needs_category: 
         LEFT JOIN categories c ON c.id = t.category_id
         LEFT JOIN display_names d ON d.matching_key = t.matching_key
         WHERE substr(t.date, 1, 7) = ?
-          AND (? = 0 OR (t.category_id IS NULL AND t.pending = 0))
+          AND (? = 0 OR {NEEDS_CATEGORY})
         ORDER BY t.date DESC, t.id DESC
         """,
         (month, int(needs_category)),

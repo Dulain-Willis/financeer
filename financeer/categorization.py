@@ -12,6 +12,8 @@ A transaction's category comes from one of these, highest precedence first:
 import sqlite3
 from dataclasses import dataclass
 
+from financeer import db
+
 INCOME, SPENDING = "income", "spending"
 
 # Plaid category codes whose transactions are money coming in.
@@ -34,6 +36,7 @@ class Category:
     group_id: int | None
     group_name: str | None
     archived: bool = False
+    archived_from: str | None = None  # the month ("YYYY-MM") it was archived; None if not known
 
 
 @dataclass(frozen=True)
@@ -88,23 +91,38 @@ def picker_sections(conn: sqlite3.Connection) -> list[PickerSection]:
     return [s for s in sections if s.categories]
 
 
-def add_category(conn: sqlite3.Connection, name: str, type: str, group_id: int | None = None) -> int:
-    """Add a category and return its id. Raises CategoryError for an empty or taken name."""
+def add_category(conn: sqlite3.Connection, name: str, type: str, group: str = "",
+                 new_group_name: str = "") -> int:
+    """Add a category and return its id. `group` is the group dropdown's value
+    (see chosen_group). Raises CategoryError for an empty or taken name; a
+    rejected category adds no group either."""
+    with db.transaction(conn):
+        name = _checked_name(conn, name)
+        group_id = _group_for(conn, type, group, new_group_name)
+        return conn.execute("INSERT INTO categories (name, type, group_id) VALUES (?, ?, ?)",
+                            (name, type, group_id)).lastrowid
+
+
+def check_new_category(conn: sqlite3.Connection, name: str, type: str, group: str = "",
+                       new_group_name: str = "") -> str:
+    """What add_category would refuse, without adding anything: raises
+    CategoryError with the reason. Returns the name as it would be saved."""
     name = _checked_name(conn, name)
-    type, group_id = _checked_type_and_group(conn, type, group_id)
-    with conn:
-        cursor = conn.execute("INSERT INTO categories (name, type, group_id) VALUES (?, ?, ?)",
-                              (name, type, group_id))
-    return cursor.lastrowid
+    _checked_type(type)
+    if type == SPENDING and group == NEW_GROUP:
+        _new_group_name(new_group_name)
+    elif type == SPENDING and group:
+        _group(conn, int(group))
+    return name
 
 
 def update_category(conn: sqlite3.Connection, category_id: int, name: str, type: str,
-                    group_id: int | None) -> None:
+                    group: str = "", new_group_name: str = "") -> None:
     """Rename a category or change its type or group. Raises CategoryError for an empty or taken name."""
-    _category(conn, category_id)
-    name = _checked_name(conn, name, ignore_id=category_id)
-    type, group_id = _checked_type_and_group(conn, type, group_id)
-    with conn:
+    with db.transaction(conn):
+        _category(conn, category_id)
+        name = _checked_name(conn, name, ignore_id=category_id)
+        group_id = _group_for(conn, type, group, new_group_name)
         conn.execute("UPDATE categories SET name = ?, type = ?, group_id = ? WHERE id = ?",
                      (name, type, group_id, category_id))
 
@@ -120,15 +138,23 @@ def _checked_name(conn: sqlite3.Connection, name: str, ignore_id: int | None = N
     return name
 
 
-def _checked_type_and_group(conn: sqlite3.Connection, type: str, group_id: int | None):
+def _checked_type(type: str) -> None:
     if type not in (INCOME, SPENDING):
         raise CategoryError("Choose Income or Spending.")
+
+
+def _group_for(conn: sqlite3.Connection, type: str, group: str, new_group_name: str) -> int | None:
+    """The group a category of `type` gets from the group dropdown: only Spending categories have one."""
+    _checked_type(type)
     if type == INCOME:
-        return type, None  # only Spending categories have a group
-    if group_id is not None and not conn.execute(
-            "SELECT 1 FROM category_groups WHERE id = ?", (group_id,)).fetchone():
-        raise NotFound(f"no category group {group_id}")
-    return type, group_id
+        return None
+    return chosen_group(conn, group, new_group_name)
+
+
+def category(conn: sqlite3.Connection, category_id: int) -> Category:
+    """One category, archived or not. Raises NotFound."""
+    r = _category(conn, category_id)
+    return Category(r["id"], r["name"], r["type"], r["group_id"], None, bool(r["archived"]), r["archived_from"])
 
 
 def _category(conn: sqlite3.Connection, category_id: int) -> sqlite3.Row:
@@ -145,23 +171,24 @@ def set_category(conn: sqlite3.Connection, plaid_id: str, category_id: int) -> s
     so nothing will overwrite it later. Returns the category's name."""
     category = _category(conn, category_id)
     _transaction(conn, plaid_id)
-    with conn:
+    with db.transaction(conn):
         conn.execute("UPDATE transactions SET category_id = ?, category_set_individually = 1 WHERE plaid_id = ?",
                      (category_id, plaid_id))
     return category["name"]
 
 
 def set_new_category(conn: sqlite3.Connection, plaid_id: str, name: str, type: str,
-                     group_id: int | None) -> str:
+                     group: str = "", new_group_name: str = "") -> str:
     """"+ Add category" in a transaction's dropdown: add the category and set it
-    on that transaction. Returns the category's name."""
+    on that transaction, together. Returns the category's name."""
     _transaction(conn, plaid_id)
-    return set_category(conn, plaid_id, add_category(conn, name, type, group_id))
+    with db.transaction(conn):
+        return set_category(conn, plaid_id, add_category(conn, name, type, group, new_group_name))
 
 
 def set_note(conn: sqlite3.Connection, plaid_id: str, note: str) -> None:
     _transaction(conn, plaid_id)
-    with conn:
+    with db.transaction(conn):
         conn.execute("UPDATE transactions SET note = ? WHERE plaid_id = ?", (" ".join(note.split()), plaid_id))
 
 
@@ -171,7 +198,7 @@ def set_display_name(conn: sqlite3.Connection, plaid_id: str, display_name: str)
     shows without one, removes the display name."""
     tx = _transaction(conn, plaid_id)
     display_name = " ".join(display_name.split())
-    with conn:
+    with db.transaction(conn):
         if display_name and display_name != _bank_name(tx):
             conn.execute("INSERT INTO display_names (matching_key, name) VALUES (?, ?) "
                          "ON CONFLICT (matching_key) DO UPDATE SET name = excluded.name",
@@ -187,8 +214,10 @@ def suggestion_choice(conn: sqlite3.Connection, primary: str | None, detailed: s
         return None
     code = detailed.removeprefix(primary + "_") if detailed and detailed.startswith(primary + "_") else primary
     name = code.replace("_", " ").lower().capitalize()
-    exists = conn.execute("SELECT 1 FROM categories WHERE lower(name) = lower(?)", (name,)).fetchone()
-    return SuggestionChoice(name, INCOME if primary in INCOME_SUGGESTIONS else SPENDING, bool(exists))
+    existing = conn.execute("SELECT archived FROM categories WHERE lower(name) = lower(?)", (name,)).fetchone()
+    if existing and existing["archived"]:
+        return None  # an archived category is never offered or assigned
+    return SuggestionChoice(name, INCOME if primary in INCOME_SUGGESTIONS else SPENDING, bool(existing))
 
 
 def use_suggestion(conn: sqlite3.Connection, plaid_id: str) -> str:
@@ -199,8 +228,9 @@ def use_suggestion(conn: sqlite3.Connection, plaid_id: str) -> str:
     if choice is None:
         raise NotFound(f"no suggestion for transaction {plaid_id}")
     existing = conn.execute("SELECT id FROM categories WHERE lower(name) = lower(?)", (choice.name,)).fetchone()
-    category_id = existing["id"] if existing else add_category(conn, choice.name, choice.type)
-    return set_category(conn, plaid_id, category_id)
+    with db.transaction(conn):
+        category_id = existing["id"] if existing else add_category(conn, choice.name, choice.type)
+        return set_category(conn, plaid_id, category_id)
 
 
 def _transaction(conn: sqlite3.Connection, plaid_id: str) -> sqlite3.Row:
@@ -213,10 +243,15 @@ def _transaction(conn: sqlite3.Connection, plaid_id: str) -> sqlite3.Row:
     return found
 
 
+# A transaction that needs a category: posted and still without one. SQL for
+# a query whose transactions table is aliased `t`.
+NEEDS_CATEGORY = "(t.category_id IS NULL AND t.pending = 0)"
+
+
 def needs_category_count(conn: sqlite3.Connection, month: str) -> int:
     """Posted transactions in the month ("YYYY-MM") that have no category."""
     return conn.execute(
-        "SELECT COUNT(*) FROM transactions WHERE category_id IS NULL AND pending = 0 AND substr(date, 1, 7) = ?",
+        f"SELECT COUNT(*) FROM transactions t WHERE {NEEDS_CATEGORY} AND substr(t.date, 1, 7) = ?",
         (month,),
     ).fetchone()[0]
 
@@ -249,7 +284,7 @@ def groups_with_counts(conn: sqlite3.Connection) -> list[GroupWithCount]:
 def add_group(conn: sqlite3.Connection, name: str) -> int:
     """Add a group after the others and return its id. Raises CategoryError for an empty or taken name."""
     name = _checked_group_name(conn, name)
-    with conn:
+    with db.transaction(conn):
         cursor = conn.execute(
             "INSERT INTO category_groups (name, position) "
             "VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM category_groups))", (name,))
@@ -259,14 +294,14 @@ def add_group(conn: sqlite3.Connection, name: str) -> int:
 def rename_group(conn: sqlite3.Connection, group_id: int, name: str) -> None:
     _group(conn, group_id)
     name = _checked_group_name(conn, name, ignore_id=group_id)
-    with conn:
+    with db.transaction(conn):
         conn.execute("UPDATE category_groups SET name = ? WHERE id = ?", (name, group_id))
 
 
 def remove_group(conn: sqlite3.Connection, group_id: int) -> None:
     """Remove a group. Its categories stay, ungrouped; no category or transaction is deleted."""
     _group(conn, group_id)
-    with conn:
+    with db.transaction(conn):
         conn.execute("UPDATE categories SET group_id = NULL WHERE group_id = ?", (group_id,))
         conn.execute("DELETE FROM category_groups WHERE id = ?", (group_id,))
 
@@ -274,13 +309,20 @@ def remove_group(conn: sqlite3.Connection, group_id: int) -> None:
 def chosen_group(conn: sqlite3.Connection, choice: str, new_group_name: str = "") -> int | None:
     """The group picked in a group dropdown: "" is No group, NEW_GROUP adds a
     group named `new_group_name` (or uses the group that already has that name)."""
-    if choice != NEW_GROUP:
-        return int(choice) if choice else None
-    name = " ".join(new_group_name.split())
+    if choice == NEW_GROUP:
+        name = _new_group_name(new_group_name)
+        existing = conn.execute("SELECT id FROM category_groups WHERE lower(name) = lower(?)", (name,)).fetchone()
+        return existing["id"] if existing else add_group(conn, name)
+    if not choice:
+        return None
+    return _group(conn, int(choice))["id"]
+
+
+def _new_group_name(name: str) -> str:
+    name = " ".join(name.split())
     if not name:
         raise CategoryError("Enter a name for the new group.")
-    existing = conn.execute("SELECT id FROM category_groups WHERE lower(name) = lower(?)", (name,)).fetchone()
-    return existing["id"] if existing else add_group(conn, name)
+    return name
 
 
 def _checked_group_name(conn: sqlite3.Connection, name: str, ignore_id: int | None = None) -> str:
@@ -324,22 +366,25 @@ def spending_categories(conn: sqlite3.Connection, include_archived: bool = False
     budget, but a month where it has spending still shows it."""
     rows = conn.execute(
         """
-        SELECT c.id, c.name, c.type, c.group_id, g.name AS group_name, c.archived
+        SELECT c.id, c.name, c.type, c.group_id, g.name AS group_name, c.archived, c.archived_from
         FROM categories c LEFT JOIN category_groups g ON g.id = c.group_id
-        WHERE c.type = 'spending' AND (? OR c.archived = 0)
+        WHERE c.type = ? AND (? OR c.archived = 0)
         ORDER BY g.id IS NULL, g.position, g.id, c.id
-        """, (int(include_archived),)
+        """, (SPENDING, int(include_archived))
     ).fetchall()
-    return [Category(r["id"], r["name"], r["type"], r["group_id"], r["group_name"], bool(r["archived"]))
-            for r in rows]
+    return [Category(r["id"], r["name"], r["type"], r["group_id"], r["group_name"], bool(r["archived"]),
+                     r["archived_from"]) for r in rows]
 
 
-# Categories change history (Recent changes) refers to: deleting one would
-# leave an Undo with a category to restore that no longer exists.
+# Categories that a change not yet undone refers to: deleting one would leave
+# an Undo with a category to restore that no longer exists. Undone changes
+# keep the category's name, so they don't hold it.
 _IN_CHANGE_HISTORY = """
-    SELECT category_id FROM changes
-    UNION SELECT previous_saved_category_id FROM changes WHERE previous_saved_category_id IS NOT NULL
-    UNION SELECT category_id FROM change_prior_states WHERE category_id IS NOT NULL
+    SELECT category_id FROM changes WHERE undone_at IS NULL
+    UNION SELECT previous_saved_category_id FROM changes
+          WHERE undone_at IS NULL AND previous_saved_category_id IS NOT NULL
+    UNION SELECT p.category_id FROM change_prior_states p JOIN changes ch ON ch.id = p.change_id
+          WHERE ch.undone_at IS NULL AND p.category_id IS NOT NULL
 """
 
 
@@ -352,16 +397,19 @@ def categories_in_use(conn: sqlite3.Connection) -> set[int]:
         "UNION " + _IN_CHANGE_HISTORY)}
 
 
-def archive_category(conn: sqlite3.Connection, category_id: int) -> None:
+def archive_category(conn: sqlite3.Connection, category_id: int, current_month: str) -> None:
+    """Archive a category from `current_month` ("YYYY-MM") on: its budget stops
+    counting from that month, and earlier months keep it."""
     _category(conn, category_id)
-    with conn:
-        conn.execute("UPDATE categories SET archived = 1 WHERE id = ?", (category_id,))
+    with db.transaction(conn):
+        conn.execute("UPDATE categories SET archived = 1, archived_from = ? WHERE id = ?",
+                     (current_month, category_id))
 
 
 def restore_category(conn: sqlite3.Connection, category_id: int) -> None:
     _category(conn, category_id)
-    with conn:
-        conn.execute("UPDATE categories SET archived = 0 WHERE id = ?", (category_id,))
+    with db.transaction(conn):
+        conn.execute("UPDATE categories SET archived = 0, archived_from = NULL WHERE id = ?", (category_id,))
 
 
 def delete_category(conn: sqlite3.Connection, category_id: int) -> None:
@@ -374,7 +422,7 @@ def delete_category(conn: sqlite3.Connection, category_id: int) -> None:
         raise CategoryError("A saved categorization uses this category. Archive it instead.")
     if category_id in {r[0] for r in conn.execute(_IN_CHANGE_HISTORY)}:
         raise CategoryError("Recent changes refers to this category. Archive it instead.")
-    with conn:
+    with db.transaction(conn):
         conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))
 
 
@@ -441,19 +489,26 @@ class SavedCategorization:
 
 
 def scope_step(conn: sqlite3.Connection, plaid_id: str, category_id: int | None = None,
-               new_name: str | None = None) -> ScopeStep | None:
-    """The step for choosing `category_id`, or a new category named `new_name`,
-    on a transaction. None when no other transaction would change, so there is
-    nothing to ask. A new name that is empty or taken raises CategoryError."""
+               new_name: str | None = None, type: str = SPENDING, group: str = "",
+               new_group_name: str = "") -> ScopeStep | None:
+    """The step for choosing `category_id`, or a new category named `new_name`
+    (of `type`, in `group`), on a transaction. It is shown even when no other
+    transaction has the key today: "Also apply" then saves the categorization
+    for future ones. None only when "Also apply" would change nothing, because
+    the key's saved categorization already gives that category and no other
+    transaction would change. A new category that would be refused raises
+    CategoryError, before anything is asked."""
     tx = _transaction(conn, plaid_id)
     if category_id is not None:
         category_name = _category(conn, category_id)["name"]
     else:
-        category_name = _checked_name(conn, new_name or "")
+        category_name = check_new_category(conn, new_name or "", type, group, new_group_name)
     same_key = _others_with_key(conn, tx)
     changing = [r for r in same_key if r["category_id"] is None or r["category_id"] != category_id]
     others = [r for r in changing if not r["category_set_individually"]]
-    if not others:
+    saved = conn.execute("SELECT category_id FROM saved_categorizations WHERE matching_key = ?",
+                         (tx["matching_key"],)).fetchone()
+    if not others and saved and category_id is not None and saved["category_id"] == category_id:
         return None
     return ScopeStep(
         plaid_id=plaid_id, date=tx["date"], name=_list_name(tx), amount_cents=tx["amount_cents"],
@@ -475,7 +530,7 @@ def apply_to_matching(conn: sqlite3.Connection, plaid_id: str, category_id: int)
     targets = [tx] + [r for r in _others_with_key(conn, tx) if not r["category_set_individually"]]
     existing = conn.execute("SELECT id, category_id FROM saved_categorizations WHERE matching_key = ?",
                             (key,)).fetchone()
-    with conn:
+    with db.transaction(conn):
         if existing:
             conn.execute("UPDATE saved_categorizations SET category_id = ? WHERE id = ?",
                          (category_id, existing["id"]))
@@ -496,21 +551,23 @@ def apply_to_matching(conn: sqlite3.Connection, plaid_id: str, category_id: int)
 
 
 def apply_new_to_matching(conn: sqlite3.Connection, plaid_id: str, name: str, type: str,
-                          group_id: int | None) -> BulkChange:
-    """"+ Add category" followed by "Also apply": add the category, then apply it."""
+                          group: str = "", new_group_name: str = "") -> BulkChange:
+    """"+ Add category" followed by "Also apply": add the category, then apply it, together."""
     _transaction(conn, plaid_id)
-    return apply_to_matching(conn, plaid_id, add_category(conn, name, type, group_id))
+    with db.transaction(conn):
+        return apply_to_matching(conn, plaid_id, add_category(conn, name, type, group, new_group_name))
 
 
 def apply_saved_categorization(conn: sqlite3.Connection, plaid_id: str) -> None:
     """For sync: give a transaction that has no category the saved
-    categorization for its matching key, if there is one. Runs inside the
-    caller's database transaction."""
+    categorization for its matching key, if there is one and its category is
+    not archived. Runs inside the caller's database transaction."""
     conn.execute(
         """
         UPDATE transactions
         SET category_id = (SELECT s.category_id FROM saved_categorizations s
-                           WHERE s.matching_key = transactions.matching_key)
+                           JOIN categories c ON c.id = s.category_id
+                           WHERE s.matching_key = transactions.matching_key AND c.archived = 0)
         WHERE plaid_id = ? AND category_id IS NULL AND category_set_individually = 0
         """,
         (plaid_id,),
@@ -535,7 +592,7 @@ def saved_categorizations(conn: sqlite3.Connection) -> list[SavedCategorization]
 
 def delete_saved_categorization(conn: sqlite3.Connection, saved_id: int) -> None:
     """Forget a saved categorization. Transactions keep the categories it gave them."""
-    with conn:
+    with db.transaction(conn):
         deleted = conn.execute("DELETE FROM saved_categorizations WHERE id = ?", (saved_id,)).rowcount
     if not deleted:
         raise NotFound(f"no saved categorization {saved_id}")

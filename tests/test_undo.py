@@ -8,7 +8,7 @@ given to FakePlaid use Plaid's sign: positive is money out.
 """
 import json
 
-from tests.actions import category_id
+from tests.actions import category_id, picker
 from tests.html import row, rows
 
 CAFE_1 = ("cafe-1", dict(date="2026-12-05", amount="4.50", name="SQ *CORNER CAFE 0042", merchant_name="Corner Cafe"))
@@ -157,18 +157,18 @@ def test_recent_changes_lists_each_change_and_marks_undone_ones(client, fake_pla
 def test_an_undone_change_cannot_be_undone_again(client, fake_plaid):
     synced(client, fake_plaid, CAFE_1, CAFE_2)
     first = choose(client, "cafe-1", "Dining out")
-    choose(client, "cafe-1", "Groceries")
     client.post(toast(first)["undo"], headers={"HX-Request": "true"})
     assert category_state(client, "cafe-1") == ("Choose a category...", NONE)
 
     html = page(client)
-    change = recent_changes(client)[1]
+    change = recent_changes(client)[0]
     assert change["status"] == "Undone"
     undo_button = html[html.index(f'data-row="{change["id"]}"'):].split("</li>")[0]
     assert "disabled" in undo_button
 
+    choose(client, "cafe-1", "Groceries")
     client.post(toast(first)["undo"], headers={"HX-Request": "true"})
-    assert category_state(client, "cafe-1") == ("Choose a category...", NONE)
+    assert category_state(client, "cafe-1") == ("Groceries", INDIVIDUAL)
 
 
 def test_undo_of_an_unknown_change_is_not_found(client):
@@ -184,11 +184,11 @@ def test_plain_form_undo_goes_back_to_the_transactions_page(client, fake_plaid):
     assert category_state(client, "shop-1") == ("Choose a category...", NONE)
 
 
-def test_a_category_that_change_history_refers_to_can_only_be_archived(client, fake_plaid):
+def test_a_category_that_a_change_not_yet_undone_refers_to_can_only_be_archived(client, fake_plaid):
     """Deleting it would leave an Undo with a category to restore that no longer exists."""
     synced(client, fake_plaid, SHOP)
-    response = choose(client, "shop-1", "Gifts")
-    client.post(toast(response)["undo"], headers={"HX-Request": "true"})  # no transaction keeps Gifts
+    choose(client, "shop-1", "Gifts")
+    choose(client, "shop-1", "Shopping")  # no transaction keeps Gifts; undoing this would restore it
     gifts = category_id(client, "Gifts")
 
     assert row(client.get("/categories").text, f"category-{gifts}")["action"] == "Archive"
@@ -198,7 +198,23 @@ def test_a_category_that_change_history_refers_to_can_only_be_archived(client, f
     assert "Recent changes refers to this category. Archive it instead." in deleted.text
     assert client.post(f"/categories/{gifts}/archive", headers={"HX-Request": "true"}).status_code == 200
     # Archived, it is still named in Recent changes.
-    assert recent_changes(client)[0]["text"] == "Set Gifts on Bookshop (Dec 8)"
+    assert recent_changes(client)[1]["text"] == "Set Gifts on Bookshop (Dec 8)"
+
+
+def test_undone_changes_do_not_keep_a_category_from_being_deleted(client, fake_plaid):
+    synced(client, fake_plaid, SHOP)
+    response = choose(client, "shop-1", "Gifts")
+    client.post(toast(response)["undo"], headers={"HX-Request": "true"})  # no transaction keeps Gifts
+    gifts = category_id(client, "Gifts")
+
+    assert row(client.get("/categories").text, f"category-{gifts}")["action"] == "Delete"
+    deleted = client.post(f"/categories/{gifts}/delete", headers={"HX-Request": "true"})
+
+    assert deleted.status_code == 200
+    assert "Gifts" not in [c["name"] for s in picker(client)["sections"] for c in s["categories"]]
+    # The history list still shows the undone change, by the name the category had.
+    [change] = recent_changes(client)
+    assert (change["text"], change["status"]) == ("Set Gifts on Bookshop (Dec 8)", "Undone")
 
 
 def test_undo_can_restore_a_category_that_was_archived_since(client, fake_plaid):
@@ -232,3 +248,54 @@ def test_recent_changes_names_a_transaction_by_its_display_name(client, fake_pla
     choose(client, "shop-1", "Gifts")
 
     assert recent_changes(client)[0]["text"] == "Set Gifts on Book Nook (Dec 8)"
+
+
+def test_undoing_an_older_change_keeps_later_edits_and_says_how_many(client, fake_plaid):
+    synced(client, fake_plaid, CAFE_1, CAFE_2, CAFE_3)
+    bulk = choose(client, "cafe-1", "Dining out", scope="all")
+    choose(client, "cafe-2", "Groceries")  # a later edit
+
+    undone = client.post(toast(bulk)["undo"], headers={"HX-Request": "true"})
+
+    assert toast(undone)["message"] == "Change undone. 1 transaction was left as it is: changed since."
+    assert category_state(client, "cafe-2") == ("Groceries", INDIVIDUAL)
+    assert category_state(client, "cafe-1") == ("Choose a category...", NONE)
+    assert category_state(client, "cafe-3") == ("Choose a category...", NONE)
+
+
+def test_undoing_an_older_single_change_keeps_a_later_one(client, fake_plaid):
+    synced(client, fake_plaid, SHOP)
+    first = choose(client, "shop-1", "Gifts")
+    choose(client, "shop-1", "Shopping")
+
+    undone = client.post(toast(first)["undo"], headers={"HX-Request": "true"})
+
+    assert toast(undone)["message"] == "Change undone. 1 transaction was left as it is: changed since."
+    assert category_state(client, "shop-1") == ("Shopping", INDIVIDUAL)
+
+
+def test_undo_also_reverts_what_its_saved_categorization_categorized_later(client, fake_plaid):
+    synced(client, fake_plaid, CAFE_1, CAFE_2)
+    bulk = choose(client, "cafe-1", "Dining out", scope="all")
+    synced(client, fake_plaid, CAFE_3)  # categorized by the new saved categorization
+    synced(client, fake_plaid, CAFE_4)
+    choose(client, "cafe-4", "Groceries")  # then set individually: not the saved categorization's doing
+    assert category_state(client, "cafe-3") == ("Dining out", FROM_SAVED)
+
+    client.post(toast(bulk)["undo"], headers={"HX-Request": "true"})
+
+    assert category_state(client, "cafe-3") == ("Choose a category...", NONE)
+    assert category_state(client, "cafe-4") == ("Groceries", INDIVIDUAL)
+    assert saved_categorizations(client) == {}
+
+
+def test_undo_of_a_changed_saved_categorization_reverts_later_ones_to_its_old_category(client, fake_plaid):
+    synced(client, fake_plaid, CAFE_1, CAFE_2)
+    choose(client, "cafe-1", "Groceries", scope="all")
+    bulk = choose(client, "cafe-1", "Dining out", scope="all")
+    synced(client, fake_plaid, CAFE_3)
+
+    client.post(toast(bulk)["undo"], headers={"HX-Request": "true"})
+
+    assert category_state(client, "cafe-3") == ("Groceries", FROM_SAVED)
+    assert saved_categorizations(client) == {"Corner Cafe": "Groceries"}

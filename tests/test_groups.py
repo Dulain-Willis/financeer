@@ -146,3 +146,32 @@ def test_the_categories_page_has_three_tabs_and_marks_the_open_one(client):
         tabs = re.findall(r'<a class="nav-link[^"]*" href="(/categories[^"]*)"', html)
         assert tabs == ["/categories", "/categories/groups", "/categories/saved"]
         assert re.search(rf'<a class="nav-link active" href="{path}" aria-current="page">{label}</a>', html)
+
+
+def test_a_rejected_category_leaves_no_new_group_behind(client, fake_plaid):
+    fake_plaid.add("tx-1", date="2026-12-03", amount="30", name="CITY GYM")
+    client.post("/sync")
+    new_group = {"type": "spending", "group_id": "__new", "new_group_name": "Health"}
+
+    added = client.post("/categories", headers=HX, data={"name": "groceries", **new_group})
+    renamed = client.post(f"/categories/{category_id(client, 'Gifts')}", headers=HX, data={"name": "", **new_group})
+    from_transaction = client.post("/transactions/tx-1/new-category", headers=HX, data={"name": "Rent", **new_group})
+
+    assert [r.status_code for r in (added, renamed, from_transaction)] == [422, 422, 422]
+    assert groups_tab(client) == [("Needs", "5"), ("Wants", "3")]
+
+
+def test_the_apply_step_checks_a_new_category_and_its_new_group_before_it_opens(client, fake_plaid):
+    fake_plaid.add("tx-1", date="2026-12-03", amount="30", name="CITY GYM")
+    client.post("/sync")
+
+    no_group_name = client.get("/transactions/tx-1/scope", params={
+        "name": "Gym", "type": "spending", "group_id": "__new", "new_group_name": " "})
+    unknown_type = client.get("/transactions/tx-1/scope", params={"name": "Gym", "type": "other"})
+    income_ignores_group = client.get("/transactions/tx-1/scope", params={
+        "name": "Bonus", "type": "income", "group_id": "__new", "new_group_name": ""})
+
+    assert (no_group_name.status_code, no_group_name.text) == (422, "Enter a name for the new group.")
+    assert (unknown_type.status_code, unknown_type.text) == (422, "Choose Income or Spending.")
+    assert income_ignores_group.status_code == 200
+    assert groups_tab(client) == [("Needs", "5"), ("Wants", "3")]

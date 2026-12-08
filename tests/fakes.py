@@ -14,6 +14,7 @@ syncs through the app:
     fake_plaid.fail_next_sync("ITEM_LOGIN_REQUIRED")
     fake_plaid.expire_login()        # every call fails with ITEM_LOGIN_REQUIRED ...
     fake_plaid.fix_login()           # ... until the owner signs in again (update mode)
+    fake_plaid.new_connection_ids()  # a brand-new connection re-sends history under new ids
 
 Connecting: `next_public_token()` is what Plaid Link would hand the browser;
 exchanging it issues a new fake access token (`issued_access_tokens`).
@@ -25,9 +26,7 @@ does. Transactions travel as Plaid-shaped JSON text, so the app's own parsing
 """
 import json
 
-import httpx
-
-from financeer.plaid_adapter import (LOGIN_REQUIRED, PlaidError, PlaidItem, TransactionChanges,
+from financeer.plaid_adapter import (LOGIN_REQUIRED, UNREACHABLE, PlaidError, PlaidItem, TransactionChanges,
                                      decode_json, parse_transaction)
 
 
@@ -93,10 +92,17 @@ class FakePlaid:
         self.remove(pending_id)
         self.add(posted_id, pending=False, pending_transaction_id=pending_id, **fields)
 
+    def new_connection_ids(self, prefix="new-") -> None:
+        """The owner connects the same bank again as a brand-new connection:
+        Plaid sends the whole history again, under new transaction ids
+        (`prefix` + the old id)."""
+        self.bank = {prefix + old_id: dict(tx, transaction_id=prefix + old_id) for old_id, tx in self.bank.items()}
+        self.events = [("added", tx) for tx in self.bank.values()]
+
     def fail_next_sync(self, error_code="ITEM_LOGIN_REQUIRED") -> None:
         """The next sync fails: a Plaid error code, or "NETWORK" for an unreachable Plaid."""
         if error_code == "NETWORK":
-            self.failure = httpx.ConnectError("fake: Plaid unreachable")
+            self.failure = PlaidError(UNREACHABLE, error_message="fake: Plaid unreachable")
         else:
             self.failure = PlaidError(error_code, "ITEM_ERROR", "fake failure")
 

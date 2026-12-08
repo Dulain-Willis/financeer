@@ -163,3 +163,28 @@ def banner(html: str) -> str:
     """The text of the site-wide Reconnect banner, or "" when there is none."""
     match = re.search(r'<div[^>]*id="reconnect-banner"[^>]*>(.*?)</div>', html, re.S)
     return " ".join(re.sub(r"<[^>]+>", " ", match.group(1)).split()) if match else ""
+
+
+def test_a_brand_new_connection_does_not_import_the_history_twice(client, fake_plaid):
+    from tests.actions import set_category, set_note
+    from tests.html import rows
+
+    connect(client, fake_plaid)
+    fake_plaid.add("tx-cafe", date="2026-12-03", amount="4.50", name="CORNER CAFE 0042")
+    fake_plaid.add("tx-shop", date="2026-12-04", amount="30", name="BOOKSHOP 123")
+    fake_plaid.add("tx-twin-a", date="2026-12-05", amount="2", name="PARKING")  # two alike on one day
+    fake_plaid.add("tx-twin-b", date="2026-12-05", amount="2", name="PARKING")
+    refresh(client)
+    set_category(client, "tx-cafe", "Dining out")
+    set_note(client, "tx-shop", "for mum")
+
+    fake_plaid.new_connection_ids()
+    fake_plaid.add("tx-later", date="2026-12-10", amount="9", name="NEW SHOP")
+    connect(client, fake_plaid, confirm_new_slot=True)
+    refresh(client)
+
+    listed = {r["id"]: r for r in rows(client.get("/transactions?month=2026-12").text)
+              if not r["id"].startswith("change-")}
+    assert sorted(listed) == ["new-tx-cafe", "new-tx-shop", "new-tx-twin-a", "new-tx-twin-b", "tx-later"]
+    assert listed["new-tx-cafe"]["category"] == "Dining out"
+    assert listed["new-tx-shop"]["note"] == "for mum"

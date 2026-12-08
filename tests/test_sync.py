@@ -18,7 +18,7 @@ def listed(client, month):
 def test_refresh_now_imports_all_history(client, fake_plaid):
     fake_plaid.add("tx-cafe", date="2026-11-03", amount="12.34",
                    name="CORNER CAFE 4411", merchant_name="Corner Cafe")
-    fake_plaid.add("tx-pay", date="2026-10-15", amount="-2850",
+    fake_plaid.add("tx-pay", date="2026-10-01", amount="-2850",
                    name="PAYROLL ACME CO 99812 ACH CREDIT")
 
     refresh(client)
@@ -30,7 +30,7 @@ def test_refresh_now_imports_all_history(client, fake_plaid):
 
 
 def test_modified_and_removed_transactions_are_applied_without_duplicates(client, fake_plaid):
-    fake_plaid.add("tx-a", date="2026-11-03", amount="12.34", name="CORNER CAFE 4411")
+    fake_plaid.add("tx-a", date="2026-11-01", amount="12.34", name="CORNER CAFE 4411")
     fake_plaid.add("tx-b", date="2026-11-04", amount="40", name="HARDWARE STORE")
     fake_plaid.add("tx-c", date="2026-11-05", amount="9.99", name="STREAMING CO")
     refresh(client)
@@ -49,7 +49,7 @@ def test_modified_and_removed_transactions_are_applied_without_duplicates(client
 
 
 def test_each_sync_asks_only_for_changes_since_the_last_one(client, fake_plaid):
-    fake_plaid.add("tx-a", date="2026-11-03", amount="12.34", name="CORNER CAFE 4411")
+    fake_plaid.add("tx-a", date="2026-11-01", amount="12.34", name="CORNER CAFE 4411")
     refresh(client)
     fake_plaid.add("tx-b", date="2026-11-04", amount="1", name="GUM")
     refresh(client)
@@ -93,7 +93,7 @@ def test_posted_transaction_replaces_pending_and_keeps_its_category(client, fake
     ("NETWORK", "Could not reach Plaid"),
 ])
 def test_failed_sync_shows_a_message_and_keeps_existing_data(client, fake_plaid, failure, message):
-    fake_plaid.add("tx-a", date="2026-11-03", amount="12.34", name="CORNER CAFE 4411")
+    fake_plaid.add("tx-a", date="2026-11-01", amount="12.34", name="CORNER CAFE 4411")
     refresh(client)
     before = rows(listed(client, "2026-11"))
 
@@ -109,7 +109,7 @@ def test_failed_sync_shows_a_message_and_keeps_existing_data(client, fake_plaid,
 
 
 def test_next_successful_sync_clears_the_message_and_catches_up(client, fake_plaid):
-    fake_plaid.add("tx-a", date="2026-11-03", amount="12.34", name="CORNER CAFE 4411")
+    fake_plaid.add("tx-a", date="2026-11-01", amount="12.34", name="CORNER CAFE 4411")
     fake_plaid.fail_next_sync("ITEM_LOGIN_REQUIRED")
     refresh(client)
     assert rows(listed(client, "2026-11")) == []
@@ -120,3 +120,12 @@ def test_next_successful_sync_clears_the_message_and_catches_up(client, fake_pla
     assert "The last sync failed." not in html
     assert [r["id"] for r in rows(html)] == ["tx-a"]
     assert "Last synced Dec 15, 9:30 AM" in html
+
+
+def test_refresh_now_goes_back_to_the_month_it_was_pressed_on(client, fake_plaid):
+    assert refresh_from(client, "2026-12").headers["location"] == "/transactions?month=2026-12"
+    assert refresh_from(client, "2026-12&needs=1").headers["location"] == "/transactions?month=2026-12%26needs%3D1"
+
+
+def refresh_from(client, month):
+    return client.post("/sync", params={"month": month}, follow_redirects=False)

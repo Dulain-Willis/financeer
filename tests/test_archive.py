@@ -128,3 +128,30 @@ def test_a_category_a_saved_categorization_uses_can_only_be_archived(client, fak
     assert "A saved categorization uses this category. Archive it instead." in response.text
     assert "Gifts" in table_names(client.get("/categories").text)
     assert client.post(f"/categories/{gifts}/archive").status_code == 200
+
+
+def test_an_archived_category_is_never_suggested_or_assigned_by_plaids_suggestion(client, fake_plaid):
+    fake_plaid.add("tx-1", date="2026-12-03", amount="20", name="FRESH MART 9",
+                   category="FOOD_AND_DRINK", category_detail="FOOD_AND_DRINK_GROCERIES")
+    client.post("/sync")
+    client.post(f"/categories/{category_id(client, 'Groceries')}/archive")
+
+    expanded = row(client.get("/transactions").text, "tx-1")
+    chosen = client.post("/transactions/tx-1/suggestion", headers={"HX-Request": "true"})
+
+    assert "suggestion choice" not in expanded
+    assert chosen.status_code == 404
+    assert row(client.get("/transactions").text, "tx-1")["category"] == "Choose a category..."
+
+
+def test_sync_does_not_apply_a_saved_categorization_whose_category_is_archived(client, fake_plaid):
+    fake_plaid.add("tx-1", date="2026-12-03", amount="4.50", name="CAFE 1", merchant_name="Corner Cafe")
+    client.post("/sync")
+    client.post("/transactions/tx-1/category", data={"category_id": category_id(client, "Dining out"),
+                                                     "scope": "all"})
+    client.post(f"/categories/{category_id(client, 'Dining out')}/archive")
+
+    fake_plaid.add("tx-2", date="2026-12-09", amount="6.25", name="CAFE 2", merchant_name="Corner Cafe")
+    client.post("/sync")
+
+    assert row(client.get("/transactions").text, "tx-2")["category"] == "Choose a category..."

@@ -18,14 +18,13 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlencode
 
-import httpx
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from financeer import budget, categorization, change_history, connection, daily, db, months, sync, transactions
+from financeer import budget, categorization, change_history, connection, daily, db, money, months, sync, transactions
 from financeer.categorization import CategoryError, NotFound
 from financeer.plaid_adapter import PlaidAdapter, PlaidError
 
@@ -54,23 +53,27 @@ def refused(message: str, status_code: int = 409) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status_code)
 
 
-def plaid_failed(error: Exception) -> JSONResponse:
-    if isinstance(error, PlaidError):
-        return refused(f"Plaid returned an error ({error.error_code or 'unknown'}). Try again later.", 502)
-    return refused("Could not reach Plaid. Check the internet connection and try again.", 502)
+def plaid_failed(error: PlaidError) -> JSONResponse:
+    return refused(sync.plaid_error_message(error), 502)
 
 
-def money(cents: int) -> str:
-    """1234 -> '+$12.34' (money in), -285000 -> '-$2,850.00' (money out)."""
-    sign = "+" if cents > 0 else "-" if cents < 0 else ""
-    dollars, rest = divmod(abs(cents), 100)
-    return f"{sign}${dollars:,}.{rest:02d}"
+def is_htmx(request: Request) -> bool:
+    """The request came from htmx (a partial update), not a plain form post."""
+    return request.headers.get("HX-Request") == "true"
 
 
-def dollars(cents: int) -> str:
-    """An amount with no direction sign: 145000 -> '$1,450.00'; below zero (more
-    refunded than spent) -> '-$20.00'."""
-    return money(cents).lstrip("+")
+def change_message(made: change_history.Made) -> str:
+    """The toast after a category change."""
+    if made.kind == change_history.BULK:
+        return f"{made.category_name} applied to {made.transactions} transaction{'' if made.transactions == 1 else 's'}"
+    return f"{made.category_name} set on {made.transaction_name}"
+
+
+def undo_message(skipped: int) -> str:
+    if not skipped:
+        return "Change undone"
+    were = "1 transaction was" if skipped == 1 else f"{skipped} transactions were"
+    return f"Change undone. {were} left as {'it is' if skipped == 1 else 'they are'}: changed since."
 
 
 def short_date(iso_date: str) -> str:
@@ -85,7 +88,7 @@ def sync_time(iso_time: str) -> str:
     return f"{moment:%b} {moment.day}, {moment.hour % 12 or 12}:{moment:%M %p}"
 
 
-templates.env.filters.update(money=money, dollars=dollars, short_date=short_date, sync_time=sync_time)
+templates.env.filters.update(money=money.signed, dollars=money.unsigned, short_date=short_date, sync_time=sync_time)
 
 
 def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
@@ -126,12 +129,17 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
     def current_month() -> str:
         return months.month_of(clock().date())
 
+    def offered_and_shown(conn, month: str | None) -> tuple[list[months.Month], str]:
+        """The month picker's months and the month to show: the one asked for
+        if it is offered, else the default (the current month)."""
+        offered = months.offered_months(transactions.history_start(conn), clock().date())
+        return offered, months.shown_month(offered, month)
+
     @app.get("/", response_class=HTMLResponse)
     def budget_page(request: Request, month: str | None = None):
         """The home page: one month's spending against the Category budgets."""
         with closing(db.connect(db_path)) as conn:
-            offered = months.offered_months(transactions.history_start(conn), clock().date())
-            month = month or offered[0].value
+            offered, month = offered_and_shown(conn, month)
             return templates.TemplateResponse(request, "budget.html", {
                 "section": "budget", "months": offered, "month": month,
                 "has_transactions": transactions.history_start(conn) is not None,
@@ -147,8 +155,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         return PlainTextResponse(str(error), status_code=422)
 
     def transactions_context(conn, month: str | None, needs: bool) -> dict:
-        offered = months.offered_months(transactions.history_start(conn), clock().date())
-        month = month or offered[0].value
+        offered, month = offered_and_shown(conn, month)
         status = connection.status(conn, env_token)
         return {
             "section": "transactions",
@@ -179,7 +186,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                              change_id: int | None = None, brief: bool = False) -> Response:
         """After a change on the Transactions page: HTMX gets the updated list and
         a toast (with Undo for a recorded change); a plain form post goes back to the page."""
-        if request.headers.get("HX-Request") != "true":
+        if not is_htmx(request):
             return RedirectResponse("/transactions" + list_query(month, needs), status_code=303)
         toast = {"message": message}
         if change_id is not None:
@@ -191,35 +198,25 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                                           headers={"HX-Trigger": json.dumps({"showToast": toast})})
 
     @app.get("/transactions/{plaid_id}/scope")
-    def scope_step(request: Request, plaid_id: str, category_id: int | None = None, name: str | None = None):
+    def scope_step(request: Request, plaid_id: str, category_id: int | None = None, name: str | None = None,
+                   type: str = categorization.SPENDING, group_id: str = "", new_group_name: str = ""):
         """"How should this apply?" before choosing `category_id` (or adding a
-        category called `name`). 204 when nothing else would change: the page
-        then applies the choice to just this one without asking."""
+        category called `name`, of `type`, in group `group_id`). A new category
+        that would be refused answers 422 with why. 204 when there is nothing
+        to ask: the page then applies the choice to just this one."""
         with closing(db.connect(db_path)) as conn:
-            step = categorization.scope_step(conn, plaid_id, category_id, name)
+            step = categorization.scope_step(conn, plaid_id, category_id, name, type, group_id, new_group_name)
         if step is None:
             return Response(status_code=204)
         return templates.TemplateResponse(request, "_scope_step.html", {"step": step})
-
-    def bulk_message(change: categorization.BulkChange) -> str:
-        count = len(change.changed)
-        return f"{change.category_name} applied to {count} transaction{'' if count == 1 else 's'}"
 
     @app.post("/transactions/{plaid_id}/category")
     def choose_category(request: Request, plaid_id: str, category_id: int = Form(),
                         scope: str = Form(categorization.ONE), month: str | None = None, needs: bool = False):
         """Pick a category in a transaction's dropdown, for just this one or for all like it."""
         with closing(db.connect(db_path)) as conn:
-            if scope == categorization.ALL:
-                change = categorization.apply_to_matching(conn, plaid_id, category_id)
-                change_id = change_history.record_bulk(conn, change, clock())
-                message = bulk_message(change)
-            else:
-                prior = change_history.prior_state(conn, plaid_id)
-                name = categorization.set_category(conn, plaid_id, category_id)
-                change_id = change_history.record_single(conn, prior, clock())
-                message = f"{name} set on {transactions.display_name(conn, plaid_id)}"
-            return transactions_changed(request, conn, month, needs, message, change_id)
+            made = change_history.choose_category(conn, plaid_id, category_id, scope, clock())
+            return transactions_changed(request, conn, month, needs, change_message(made), made.change_id)
 
     @app.post("/transactions/{plaid_id}/new-category")
     def add_and_choose_category(request: Request, plaid_id: str, name: str = Form(""),
@@ -228,34 +225,23 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                                 month: str | None = None, needs: bool = False):
         """"+ Add category" in a transaction's dropdown: add it and use it."""
         with closing(db.connect(db_path)) as conn:
-            group = categorization.chosen_group(conn, group_id, new_group_name) if type != categorization.INCOME else None
-            if scope == categorization.ALL:
-                change = categorization.apply_new_to_matching(conn, plaid_id, name, type, group)
-                change_id = change_history.record_bulk(conn, change, clock())
-                message = bulk_message(change)
-            else:
-                prior = change_history.prior_state(conn, plaid_id)
-                name = categorization.set_new_category(conn, plaid_id, name, type, group)
-                change_id = change_history.record_single(conn, prior, clock())
-                message = f"{name} set on {transactions.display_name(conn, plaid_id)}"
-            return transactions_changed(request, conn, month, needs, message, change_id)
+            made = change_history.add_and_choose_category(conn, plaid_id, name, type, group_id, new_group_name,
+                                                          scope, clock())
+            return transactions_changed(request, conn, month, needs, change_message(made), made.change_id)
 
     @app.post("/transactions/{plaid_id}/suggestion")
     def choose_suggestion(request: Request, plaid_id: str, month: str | None = None, needs: bool = False):
         """The one-click choice of Plaid's suggested category in the expanded row."""
         with closing(db.connect(db_path)) as conn:
-            prior = change_history.prior_state(conn, plaid_id)
-            name = categorization.use_suggestion(conn, plaid_id)
-            change_id = change_history.record_single(conn, prior, clock())
-            message = f"{name} set on {transactions.display_name(conn, plaid_id)}"
-            return transactions_changed(request, conn, month, needs, message, change_id)
+            made = change_history.use_suggestion(conn, plaid_id, clock())
+            return transactions_changed(request, conn, month, needs, change_message(made), made.change_id)
 
     @app.post("/changes/{change_id}/undo")
     def undo_change(request: Request, change_id: int, month: str | None = None, needs: bool = False):
         """Undo in the toast or in the Recent changes list."""
         with closing(db.connect(db_path)) as conn:
-            change_history.undo(conn, change_id, clock())
-            return transactions_changed(request, conn, month, needs, "Change undone", brief=True)
+            skipped = change_history.undo(conn, change_id, clock())
+            return transactions_changed(request, conn, month, needs, undo_message(skipped), brief=not skipped)
 
     @app.post("/transactions/{plaid_id}/note")
     def save_note(plaid_id: str, note: str = Form("")):
@@ -270,7 +256,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         transaction with the key at once: no "How should this apply?" step."""
         with closing(db.connect(db_path)) as conn:
             categorization.set_display_name(conn, plaid_id, display_name)
-            if request.headers.get("HX-Request") != "true":
+            if not is_htmx(request):
                 return transactions_changed(request, conn, month, needs, "")
             return templates.TemplateResponse(request, "_transactions_list.html",
                                               transactions_context(conn, month, needs))
@@ -283,8 +269,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
     def sync_now(month: str | None = None):
         """The "Refresh now" button: sync, then show the Transactions page again."""
         sync_with_token_in_effect()
-        target = f"/transactions?month={month}" if month else "/transactions"
-        return RedirectResponse(target, status_code=303)
+        return RedirectResponse("/transactions" + list_query(month, False), status_code=303)
 
     # The Categories page's tabs: their address and the part of the page a change swaps in.
     category_tabs = {
@@ -299,8 +284,8 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         content; a plain form post that worked goes back to the tab. A rejected
         change answers 422 and shows why."""
         address, fragment = category_tabs[tab]
-        is_htmx = request.headers.get("HX-Request") == "true"
-        if request.method == "POST" and not error and not is_htmx:
+        htmx = is_htmx(request)
+        if request.method == "POST" and not error and not htmx:
             return RedirectResponse(address, status_code=303)
         context = {"section": "categories", "tab": tab, "tabs": category_tabs, "error": error,
                    "show_archived": show_archived,
@@ -312,7 +297,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                    "budgets": budget.category_budgets(conn, current_month()),
                    "current_month_label": f"{clock():%B %Y}"}
         headers = {"HX-Trigger": json.dumps({"flashSaved": True})} if request.method == "POST" and not error else None
-        return templates.TemplateResponse(request, fragment if is_htmx else "categories.html",
+        return templates.TemplateResponse(request, fragment if htmx else "categories.html",
                                           context, status_code=422 if error else 200, headers=headers)
 
     def change_categories(request: Request, conn, change: Callable[[], object], tab: str = "categories",
@@ -342,23 +327,16 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
     def add_category(request: Request, name: str = Form(""), type: str = Form(categorization.SPENDING),
                      group_id: str = Form(""), new_group_name: str = Form(""), amount: str = Form("", alias="budget")):
         with closing(db.connect(db_path)) as conn:
-            def add():
-                budget.parse_amount(amount)  # a bad amount adds nothing
-                new_id = categorization.add_category(
-                    conn, name, type, categorization.chosen_group(conn, group_id, new_group_name))
-                budget.set_category_budget(conn, new_id, amount, current_month())
-            return change_categories(request, conn, add)
+            return change_categories(request, conn, lambda: budget.add_category(
+                conn, name, type, group_id, new_group_name, amount, current_month()))
 
     @app.post("/categories/{category_id}")
     def update_category(request: Request, category_id: int, name: str = Form(""),
                         type: str = Form(categorization.SPENDING), group_id: str = Form(""),
                         new_group_name: str = Form("")):
         with closing(db.connect(db_path)) as conn:
-            def update():
-                categorization.update_category(
-                    conn, category_id, name, type, categorization.chosen_group(conn, group_id, new_group_name))
-                budget.clear_if_income(conn, category_id, current_month())
-            return change_categories(request, conn, update)
+            return change_categories(request, conn, lambda: budget.update_category(
+                conn, category_id, name, type, group_id, new_group_name, current_month()))
 
     @app.post("/categories/{category_id}/budget")
     def set_category_budget(request: Request, category_id: int, amount: str = Form("", alias="budget")):
@@ -370,7 +348,8 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
     @app.post("/categories/{category_id}/archive")
     def archive_category(request: Request, category_id: int):
         with closing(db.connect(db_path)) as conn:
-            return change_categories(request, conn, lambda: categorization.archive_category(conn, category_id))
+            return change_categories(request, conn, lambda: categorization.archive_category(
+                conn, category_id, current_month()))
 
     @app.post("/categories/{category_id}/restore")
     def restore_category(request: Request, category_id: int):
@@ -430,7 +409,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                                                      body.confirm_new_slot)
             except connection.ConnectionRefused as error:
                 return refused(str(error))
-            except (PlaidError, httpx.HTTPError) as error:
+            except PlaidError as error:
                 return plaid_failed(error)
         return {"link_token": token, "mode": body.mode}
 
@@ -442,7 +421,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                 connection.store_new_connection(conn, plaid, env_token, body.public_token)
             except connection.ConnectionRefused as error:
                 return refused(str(error))
-            except (PlaidError, httpx.HTTPError) as error:
+            except PlaidError as error:
                 return plaid_failed(error)
         return {"connected": True}
 
@@ -466,11 +445,12 @@ def main() -> None:
     """Start the app: `uv run financeer`."""
     import uvicorn
 
-    from financeer.config import load_config
+    from financeer.config import load_config, local_clock
     from financeer.plaid_adapter import HttpPlaidAdapter
 
     config = load_config()
     plaid = HttpPlaidAdapter(config.plaid_client_id, config.plaid_secret, config.plaid_env)
     app = create_app(db_path=config.db_path, plaid=plaid, access_token=config.plaid_access_token,
-                     plaid_redirect_uri=config.plaid_redirect_uri, daily_jobs_every=60)
+                     clock=local_clock(config.time_zone), plaid_redirect_uri=config.plaid_redirect_uri,
+                     daily_jobs_every=60)
     uvicorn.run(app, host=config.host, port=config.port)

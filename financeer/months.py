@@ -37,3 +37,11 @@ def _next_month(first_day: date) -> date:
     if first_day.month == 12:
         return date(first_day.year + 1, 1, 1)
     return date(first_day.year, first_day.month + 1, 1)
+
+
+def shown_month(offered: list[Month], asked: str | None) -> str:
+    """The month a page shows: `asked` ("YYYY-MM") when it is offered, else the
+    default, the current month (a month that isn't full, or has no history,
+    is never shown)."""
+    values = [m.value for m in offered]
+    return asked if asked in values else values[0]

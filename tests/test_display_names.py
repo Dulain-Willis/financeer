@@ -11,7 +11,7 @@ from tests.html import row, rows
 
 # Fake values shaped like the owner's real Zelle descriptions and a merchant.
 ZELLE_1 = ("zel-1", dict(date="2026-12-02", amount="1450", name="JANE DOE PAYMENT ID 88123 ZELLE PAYMENT TO"))
-ZELLE_2 = ("zel-2", dict(date="2026-11-02", amount="1450", name="JANE DOE PAYMENT ID 70456 ZELLE PAYMENT TO"))
+ZELLE_2 = ("zel-2", dict(date="2026-11-01", amount="1450", name="JANE DOE PAYMENT ID 70456 ZELLE PAYMENT TO"))
 ZELLE_3 = ("zel-3", dict(date="2026-12-08", amount="1450", name="JANE DOE PAYMENT ID 91234 ZELLE PAYMENT TO"))
 ZELLE_OTHER = ("zel-9", dict(date="2026-12-03", amount="40", name="SAM LEE PAYMENT ID 7Q2Z ZELLE PAYMENT TO"))
 CAFE_1 = ("cafe-1", dict(date="2026-12-05", amount="4.50", name="SQ *CORNER CAFE 0042", merchant_name="Corner Cafe"))

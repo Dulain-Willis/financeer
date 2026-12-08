@@ -27,15 +27,20 @@ def test_saved_categorizations(live_server, page, screenshot, fake_plaid):
     page.get_by_role("button", name="Refresh now").click()
     expect(page.locator("tr.tx-row")).to_have_count(8)
 
-    # No other transaction shares the key: applied straight away, no step.
+    # No other transaction shares the key: the step offers future ones like it.
     pick(page, "tx-rent", "Rent")
+    modal = page.locator("#scope-modal")
+    expect(modal.locator("[data-field='also apply']")).to_have_text("Also apply to future ones like it")
+    expect(modal.get_by_label("Just this one")).to_be_checked()
+    page.wait_for_timeout(400)  # let the modal finish fading in
+    screenshot("scope-step-future-only")
+    modal.get_by_role("button", name="Apply").click()
     expect(tx_row(page, "tx-rent").locator(".cat-btn")).to_have_text("Rent")
-    expect(page.locator("#scope-modal")).not_to_be_visible()
+    expect(modal).not_to_be_visible()
     settled(page, "#tx-list")
 
     # "Just this one" (the default) changes only that one.
     pick(page, "ven-1", "Gifts")
-    modal = page.locator("#scope-modal")
     expect(modal.get_by_role("heading")).to_have_text("How should this apply?")
     expect(modal.get_by_label("Just this one")).to_be_checked()
     modal.get_by_role("button", name="Apply").click()
@@ -72,7 +77,10 @@ def test_saved_categorizations(live_server, page, screenshot, fake_plaid):
 
     # An individually set one is left alone, and the step says so.
     pick(page, "ven-2", "Shopping")
-    expect(modal).not_to_be_visible()  # ven-1 was set individually: nothing else would change
+    expect(modal.locator("[data-field='skipped']")).to_have_text(
+        "1 with the same key you set individually will not be changed.")
+    modal.get_by_role("button", name="Apply").click()
+    expect(modal).not_to_be_visible()
     expect(tx_row(page, "ven-1").locator(".cat-btn")).to_have_text("Gifts")
     settled(page, "#tx-list")
 

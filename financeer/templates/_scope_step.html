@@ -9,9 +9,10 @@
   </div>
   <div class="form-check">
     <input class="form-check-input" type="radio" name="scope" id="scope-all" value="all">
-    <label class="form-check-label" for="scope-all"><b data-field="also apply">Also apply to the {{ n }} other{{ "s" if n != 1 }} like it</b>
-      <div class="small text-muted">Creates a saved categorization for <code data-field="matching key">{{ step.matching_key }}</code></div></label>
+    <label class="form-check-label" for="scope-all"><b data-field="also apply">{% if n %}Also apply to the {{ n }} other{{ "s" if n != 1 }} like it{% else %}Also apply to future ones like it{% endif %}</b>
+      <div class="small text-muted">Creates a saved categorization for <code data-field="matching key">{{ step.matching_key }}</code>{% if not n %}: no other transaction has it yet{% endif %}</div></label>
   </div>
+  {% if n or step.individually_set %}
   <div class="ms-4 mt-2">
     <ul class="list-group preview dim">
       {% for m in step.others %}
@@ -27,6 +28,7 @@
     <div class="small text-muted mt-1" data-field="skipped">{{ step.individually_set }} with the same key you set individually will not be changed.</div>
     {% endif %}
   </div>
+  {% endif %}
   <div class="d-flex gap-2 justify-content-end mt-3">
     <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
     <button type="button" class="btn btn-primary apply">Apply</button>

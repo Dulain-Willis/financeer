@@ -10,6 +10,7 @@ may have gaps). To change the schema, add a new file; never edit an applied one.
 Money is stored as whole cents in INTEGER columns, never as floating point.
 """
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
@@ -21,6 +22,24 @@ def connect(db_path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection):
+    """One database transaction: everything inside commits together, or none of
+    it does. Nested uses join the outer one, so a module function that writes
+    can be part of a bigger change (e.g. a category change and its change
+    history record)."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN")
+    try:
+        yield
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
 
 
 def migrate(db_path: Path) -> None:
