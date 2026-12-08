@@ -15,6 +15,7 @@
      href="/transactions?month={{ month }}{% if not needs %}&needs=1{% endif %}">Needs a category
     <span class="badge text-bg-warning" data-field="needs-count">{{ needs_count }}</span></a>
   <span class="flex-grow-1"></span>
+  <a href="#recent" class="btn btn-outline-dark">Recent changes</a>
   {% if last_synced_at %}<span class="small text-muted" data-field="last-synced">Last synced {{ last_synced_at | sync_time }}</span>{% endif %}
   <form method="post" action="/sync?month={{ month }}">
     <button type="submit" class="btn btn-outline-primary"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh now</button>
@@ -100,6 +101,35 @@
       </tbody>
     </table>
   </div>
+</div>
+
+{# Change history: every category change, newest first, each with its own Undo. #}
+<div class="card mb-5" id="recent">
+  <div class="card-header fw-semibold">Recent changes</div>
+  {% if recent_changes %}
+  <ul class="list-group list-group-flush">
+    {% for c in recent_changes %}
+    <li class="list-group-item d-flex align-items-center gap-2{% if c.undone %} text-muted{% endif %}" data-row="change-{{ c.id }}">
+      {% if c.kind == "bulk" %}<span class="badge text-bg-primary" data-field="kind">Bulk</span>
+      {% else %}<span class="badge text-bg-secondary" data-field="kind">Single</span>{% endif %}
+      <div class="flex-grow-1">
+        <div data-field="text">{% if c.kind == "bulk" %}Set <b>{{ c.category_name }}</b> on <b>{{ c.transactions }}</b> transaction{{ "" if c.transactions == 1 else "s" }} like <code>{{ c.matching_key }}</code>
+          {%- else %}Set <b>{{ c.category_name }}</b> on <b>{{ c.transaction_name }}</b> ({{ c.transaction_date | short_date }}){% endif %}</div>
+        <div class="small text-muted" data-field="time">{{ c.made_at | sync_time }}</div>
+      </div>
+      {% if c.undone %}
+      <span class="badge text-bg-light border text-muted" data-field="status">Undone</span>
+      <button type="button" class="btn btn-sm btn-outline-dark" disabled>Undo</button>
+      {% else %}
+      <button type="button" class="btn btn-sm btn-outline-dark" hx-post="/changes/{{ c.id }}/undo?{{ query }}"
+              hx-target="#tx-list">Undo</button>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="p-3 text-muted">No changes yet. Change a category and it shows up here with an Undo button.</div>
+  {% endif %}
 </div>
 {% endif %}
 <script type="application/json" id="picker-data">{{ picker_data | tojson }}</script>

@@ -30,6 +30,8 @@ body { background: #f5f6f8; }
               color: #fff; border-radius: 10px; padding: 12px 16px; display: flex; gap: 16px; align-items: center;
               box-shadow: 0 8px 28px rgba(0,0,0,.35); max-width: 90vw; }
 .toast-lite button { font-weight: 700; }
+.toast-lite { transition: opacity .5s; }
+.toast-lite.fade-out { opacity: 0; }
 
 /* Editable table cells that look like text until hovered or focused */
 .plain-input { border: 1px solid transparent; background: transparent; }
