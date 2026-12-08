@@ -1,7 +1,8 @@
 // financeer's browser code. Plain JavaScript, no build step.
 // - the toast after a change (the server asks for it with an HX-Trigger header)
 // - the "Saved" flash on the Categories page
-// - the category dropdown on each transaction row
+// - the category dropdown on each transaction row, and "How should this apply?"
+// - two-click Delete buttons
 
 // htmx: a rejected change (422) still swaps in, so the page can show why.
 document.addEventListener("htmx:beforeSwap", function (event) {
@@ -83,19 +84,61 @@ function replaceTransactionList(html) {
   reopenDetailRows(open);
 }
 
-// Posts a category choice for one transaction: `fields` is {category_id} for
-// /category, or {name, type, group_id} for /new-category. Swaps in the updated
-// list. Returns "" when it worked, else the reason it was rejected.
-async function chooseCategory(url, fields) {
-  var response = await fetch(url, {
+// Chooses a category for one transaction (the single place a pick is posted).
+// `fields` is {category_id}, or {name, type, group_id} for a new category.
+// When other transactions share the matching key, first asks "How should this
+// apply?" (Just this one / Also apply to the N others like it). Swaps in the
+// updated list. Returns "" when it worked or was cancelled, else why it was rejected.
+async function chooseCategory(transactionUrl, listQuery, fields) {
+  var choice = fields.category_id ? { category_id: fields.category_id } : { name: fields.name };
+  var step = await fetch(transactionUrl + "/scope?" + new URLSearchParams(choice));
+  if (step.status === 422) return (await step.text()) || "Something went wrong.";
+  if (!step.ok) return "Something went wrong.";
+  var scope = "one";
+  if (step.status === 200) {  // 204: nothing else shares the key, so nothing to ask
+    closePopover();
+    scope = await askScope(await step.text());
+    if (!scope) return "";  // cancelled
+  }
+  var action = fields.category_id ? "/category?" : "/new-category?";
+  var response = await fetch(transactionUrl + action + listQuery, {
     method: "POST",
     headers: { "HX-Request": "true" },
-    body: new URLSearchParams(fields),
+    body: new URLSearchParams(Object.assign({ scope: scope }, fields)),
   });
   if (!response.ok) return (await response.text()) || "Something went wrong.";
   replaceTransactionList(await response.text());
   runTriggers(response);
   return "";
+}
+
+// Shows the "How should this apply?" step (HTML from the server) in #scope-modal.
+// Resolves to "one", "all", or null when cancelled.
+function askScope(html) {
+  var modalElement = document.getElementById("scope-modal");
+  var modal = bootstrap.Modal.getOrCreateInstance(modalElement);
+  var body = modalElement.querySelector(".modal-body");
+  body.innerHTML = html;
+  var preview = body.querySelector(".preview");
+  body.querySelectorAll("[name=scope]").forEach(function (radio) {
+    radio.addEventListener("change", function () {
+      preview.classList.toggle("dim", body.querySelector("[name=scope]:checked").value !== "all");
+    });
+  });
+  var showAll = body.querySelector(".show-all");
+  if (showAll) showAll.addEventListener("click", function () {
+    body.querySelectorAll("[data-more]").forEach(function (li) { li.classList.remove("d-none"); });
+    showAll.remove();
+  });
+  return new Promise(function (resolve) {
+    var answer = null;
+    body.querySelector(".apply").addEventListener("click", function () {
+      answer = body.querySelector("[name=scope]:checked").value;
+      modal.hide();
+    });
+    modalElement.addEventListener("hidden.bs.modal", function () { resolve(answer); }, { once: true });
+    modal.show();
+  });
 }
 
 // ---- the category dropdown ------------------------------------------------------
@@ -175,7 +218,7 @@ function openPopover(button) {
 
   async function pick(categoryId) {
     closePopover();
-    await chooseCategory(transactionUrl + "/category?" + listQuery, { category_id: categoryId });
+    await chooseCategory(transactionUrl, listQuery, { category_id: categoryId });
   }
 
   // "+ Add category": name, Income or Spending, and a group (Spending only).
@@ -212,12 +255,12 @@ function openPopover(button) {
     function typeOf() { return popover.querySelector("[name=new_type]:checked").value; }
 
     async function add() {
-      var error = await chooseCategory(transactionUrl + "/new-category?" + listQuery, {
+      var error = await chooseCategory(transactionUrl, listQuery, {
         name: nameInput.value,
         type: typeOf(),
         group_id: typeOf() === "income" ? "" : popover.querySelector("[name=new_group_id]").value,
       });
-      if (error) popover.querySelector(".error").textContent = error;
+      if (error && popover) popover.querySelector(".error").textContent = error;
       else closePopover();
     }
   }
@@ -230,4 +273,22 @@ document.addEventListener("click", function (event) {
 });
 document.addEventListener("keydown", function (event) {
   if (event.key === "Escape") closePopover();
+});
+
+// ---- two-click Delete ---------------------------------------------------------
+// A button with data-arm="Really delete?" asks first: the first click arms it
+// for 3 seconds, the second sends htmx the "confirmed" event (its hx-trigger).
+document.addEventListener("click", function (event) {
+  var button = event.target.closest("[data-arm]");
+  if (!button) return;
+  if (button.dataset.armed) { htmx.trigger(button, "confirmed"); return; }
+  var label = button.innerHTML;
+  button.dataset.armed = "1";
+  button.innerHTML = button.dataset.arm;
+  button.classList.replace("btn-outline-danger", "btn-danger");
+  setTimeout(function () {
+    delete button.dataset.armed;
+    button.innerHTML = label;
+    button.classList.replace("btn-danger", "btn-outline-danger");
+  }, 3000);
 });
