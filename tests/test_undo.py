@@ -45,7 +45,7 @@ def category_state(client, plaid_id) -> tuple[str, str]:
 
 def saved_categorizations(client) -> dict[str, str]:
     """matching key -> category, as the Saved categorizations tab lists them."""
-    found = [r for r in rows(client.get("/categories").text) if r["id"].startswith("saved-")]
+    found = [r for r in rows(client.get("/categories/saved").text) if r["id"].startswith("saved-")]
     return {r["matching key"]: r["category"] for r in found}
 
 
@@ -182,3 +182,44 @@ def test_plain_form_undo_goes_back_to_the_transactions_page(client, fake_plaid):
     assert plain.status_code == 303
     assert plain.headers["location"] == "/transactions?month=2026-12"
     assert category_state(client, "shop-1") == ("Choose a category...", NONE)
+
+
+def test_a_category_that_change_history_refers_to_can_only_be_archived(client, fake_plaid):
+    """Deleting it would leave an Undo with a category to restore that no longer exists."""
+    synced(client, fake_plaid, SHOP)
+    response = choose(client, "shop-1", "Gifts")
+    client.post(toast(response)["undo"], headers={"HX-Request": "true"})  # no transaction keeps Gifts
+    gifts = category_id(client, "Gifts")
+
+    assert row(client.get("/categories").text, f"category-{gifts}")["action"] == "Archive"
+    deleted = client.post(f"/categories/{gifts}/delete", headers={"HX-Request": "true"})
+
+    assert deleted.status_code == 422
+    assert "Recent changes refers to this category. Archive it instead." in deleted.text
+    assert client.post(f"/categories/{gifts}/archive", headers={"HX-Request": "true"}).status_code == 200
+    # Archived, it is still named in Recent changes.
+    assert recent_changes(client)[0]["text"] == "Set Gifts on Bookshop (Dec 8)"
+
+
+def test_undo_can_restore_a_category_that_was_archived_since(client, fake_plaid):
+    synced(client, fake_plaid, SHOP)
+    choose(client, "shop-1", "Gifts")
+    response = choose(client, "shop-1", "Shopping")
+    client.post(f"/categories/{category_id(client, 'Gifts')}/archive", headers={"HX-Request": "true"})
+
+    client.post(toast(response)["undo"], headers={"HX-Request": "true"})
+
+    assert category_state(client, "shop-1") == ("Gifts", INDIVIDUAL)
+
+
+def test_undo_reaches_the_posted_transaction_that_replaced_a_pending_one(client, fake_plaid):
+    synced(client, fake_plaid, ("shop-p", dict(date="2026-12-12", amount="30.00", name="BOOKSHOP 123",
+                                                merchant_name="Bookshop", pending=True)))
+    response = choose(client, "shop-p", "Gifts")
+    fake_plaid.post("shop-p", "shop-posted", date="2026-12-13")
+    client.post("/sync")
+    assert category_state(client, "shop-posted") == ("Gifts", INDIVIDUAL)
+
+    client.post(toast(response)["undo"], headers={"HX-Request": "true"})
+
+    assert category_state(client, "shop-posted") == ("Choose a category...", NONE)

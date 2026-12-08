@@ -316,12 +316,22 @@ def spending_categories(conn: sqlite3.Connection, include_archived: bool = False
             for r in rows]
 
 
+# Categories change history (Recent changes) refers to: deleting one would
+# leave an Undo with a category to restore that no longer exists.
+_IN_CHANGE_HISTORY = """
+    SELECT category_id FROM changes
+    UNION SELECT previous_saved_category_id FROM changes WHERE previous_saved_category_id IS NOT NULL
+    UNION SELECT category_id FROM change_prior_states WHERE category_id IS NOT NULL
+"""
+
+
 def categories_in_use(conn: sqlite3.Connection) -> set[int]:
-    """Ids of categories that a transaction (posted or pending) or a saved
-    categorization uses: these can be archived but not deleted."""
+    """Ids of categories that a transaction (posted or pending), a saved
+    categorization or change history uses: these can be archived but not deleted."""
     return {r[0] for r in conn.execute(
         "SELECT category_id FROM transactions WHERE category_id IS NOT NULL "
-        "UNION SELECT category_id FROM saved_categorizations")}
+        "UNION SELECT category_id FROM saved_categorizations "
+        "UNION " + _IN_CHANGE_HISTORY)}
 
 
 def archive_category(conn: sqlite3.Connection, category_id: int) -> None:
@@ -337,12 +347,15 @@ def restore_category(conn: sqlite3.Connection, category_id: int) -> None:
 
 
 def delete_category(conn: sqlite3.Connection, category_id: int) -> None:
-    """Delete a category no transaction or saved categorization uses. Raises CategoryError otherwise."""
+    """Delete a category no transaction, saved categorization or change history uses.
+    Raises CategoryError otherwise."""
     _category(conn, category_id)
     if conn.execute("SELECT 1 FROM transactions WHERE category_id = ?", (category_id,)).fetchone():
         raise CategoryError("This category has transactions. Archive it instead.")
     if conn.execute("SELECT 1 FROM saved_categorizations WHERE category_id = ?", (category_id,)).fetchone():
         raise CategoryError("A saved categorization uses this category. Archive it instead.")
+    if category_id in {r[0] for r in conn.execute(_IN_CHANGE_HISTORY)}:
+        raise CategoryError("Recent changes refers to this category. Archive it instead.")
     with conn:
         conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))
 

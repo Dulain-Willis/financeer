@@ -7,7 +7,7 @@ categorization it created, or the category that saved categorization had
 before. Undo puts all of that back exactly and keeps the entry, marked undone.
 
 History keeps category ids, so a category that history refers to can only be
-archived, never deleted (see `referenced_categories`).
+archived, never deleted (categorization.categories_in_use / delete_category).
 """
 import sqlite3
 from dataclasses import dataclass
@@ -108,17 +108,6 @@ def recent_changes(conn: sqlite3.Connection, limit: int = 20) -> list[Change]:
         (limit,)).fetchall()
     return [Change(r["id"], r["kind"], r["made_at"], r["category_name"], r["transactions"], r["matching_key"],
                    r["transaction_name"], r["transaction_date"], r["undone_at"] is not None) for r in rows]
-
-
-def referenced_categories(conn: sqlite3.Connection) -> set[int]:
-    """Ids of categories change history refers to. Deleting one would make an
-    Undo restore a category that no longer exists, so they can only be archived."""
-    return {r[0] for r in conn.execute(
-        """
-        SELECT category_id FROM changes
-        UNION SELECT previous_saved_category_id FROM changes WHERE previous_saved_category_id IS NOT NULL
-        UNION SELECT category_id FROM change_prior_states WHERE category_id IS NOT NULL
-        """)}
 
 
 def _record_prior_states(conn: sqlite3.Connection, change_id: int, states: list[PriorState]) -> None:
