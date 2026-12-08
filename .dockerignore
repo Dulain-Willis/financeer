@@ -1,0 +1,14 @@
+# Never send secrets, local data or screenshots into the image build.
+.env
+.env.*
+access_token.txt
+data/
+backups/
+*.db
+screenshots/
+.venv/
+.git/
+.pytest_cache/
+**/__pycache__/
+prototypes/
+prototypes-v1/

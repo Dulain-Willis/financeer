@@ -1,0 +1,135 @@
+{% from "_empty_state.html" import empty_state %}
+{% set query = "month=" ~ month ~ ("&needs=1" if needs else "") %}
+<div class="d-flex flex-wrap align-items-center gap-3 mb-3">
+  <h1 class="h4 m-0">Transactions</h1>
+  {# Only full months, plus the current month, which shows live. #}
+  <form method="get" action="/transactions">
+    <select name="month" class="form-select w-auto" aria-label="Month" onchange="this.form.submit()">
+      {% for m in months %}
+      <option value="{{ m.value }}"{% if m.value == month %} selected{% endif %}>{{ m.label }}</option>
+      {% endfor %}
+    </select>
+    {% if needs %}<input type="hidden" name="needs" value="1">{% endif %}
+  </form>
+  <a class="btn btn-outline-warning text-dark{% if needs %} active{% endif %}" aria-pressed="{{ 'true' if needs else 'false' }}"
+     href="/transactions?month={{ month }}{% if not needs %}&needs=1{% endif %}">Needs a category
+    <span class="badge text-bg-warning" data-field="needs-count">{{ needs_count }}</span></a>
+  <span class="flex-grow-1"></span>
+  <a href="#recent" class="btn btn-outline-dark">Recent changes</a>
+  {% if last_synced_at %}<span class="small text-muted" data-field="last-synced">Last synced {{ last_synced_at | sync_time }}</span>{% endif %}
+  <form method="post" action="/sync?month={{ month }}">
+    <button type="submit" class="btn btn-outline-primary"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh now</button>
+  </form>
+</div>
+
+{% if sync_error %}
+<div class="alert alert-danger" role="alert">
+  <div class="fw-semibold">The last sync failed.</div>
+  <div>{{ sync_error }}</div>
+  <div class="small mt-1">Your existing transactions are unchanged.</div>
+</div>
+{% endif %}
+
+{% if not last_synced_at and not transactions %}
+{{ empty_state("bi-list-ul", "No transactions yet",
+   "Transactions from your bank appear here after the first sync. Press Refresh now to sync.") }}
+{% else %}
+<div class="card mb-4">
+  <div class="table-responsive">
+    <table class="table table-hover mb-0">
+      <thead>
+        <tr><th style="width:30px"></th><th>Date</th><th>Name</th><th>Note</th><th>Category</th><th class="text-end">Amount</th></tr>
+      </thead>
+      <tbody>
+        {% for t in transactions %}
+        <tr class="tx-row{% if t.pending %} tx-pending{% endif %}" data-row="{{ t.plaid_id }}">
+          <td>
+            <button type="button" class="btn btn-sm btn-link p-0 toggle collapsed" data-bs-toggle="collapse"
+                    data-bs-target="#detail-{{ t.plaid_id }}" aria-expanded="false" aria-controls="detail-{{ t.plaid_id }}"
+                    title="Show details" aria-label="Show details"><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
+          </td>
+          <td class="text-nowrap text-muted" data-field="date">{{ t.date | short_date }}</td>
+          <td>
+            <span class="fw-medium" data-field="name">{{ t.name }}</span>
+            {% if t.pending %}<span class="badge text-bg-secondary" data-field="status">pending</span>{% endif %}
+            {% if t.from_saved_categorization and not t.pending %}<span class="saved-note" data-field="saved" title="Category came from a saved categorization">saved</span>{% endif %}
+          </td>
+          <td><input name="note" class="form-control form-control-sm note-input" placeholder="Add a note" aria-label="Note"
+                     value="{{ t.note }}" data-field="note"
+                     hx-post="/transactions/{{ t.plaid_id }}/note" hx-trigger="change" hx-swap="none"></td>
+          <td><button type="button" class="form-select form-select-sm cat-btn{% if not t.category %} needs{% endif %}"
+                      aria-haspopup="listbox" data-transaction-url="/transactions/{{ t.plaid_id }}" data-query="{{ query }}"
+                      data-field="category">{{ t.category or "Choose a category..." }}</button></td>
+          <td class="text-end amount{% if t.amount_cents > 0 %} amount-in{% endif %}" data-field="amount">{{ t.amount_cents | money }}</td>
+        </tr>
+        {# Expanded details. Lines with nothing to show are left out. #}
+        <tr class="detail collapse" id="detail-{{ t.plaid_id }}" data-row="{{ t.plaid_id }}">
+          <td></td>
+          <td colspan="5">
+            <div>Original bank description: <code data-field="Original bank description">{{ t.original_description }}</code></div>
+            <div>Matching key: <code data-field="Matching key">{{ t.matching_key }}</code>
+              <span class="text-muted">({% if t.key_from_merchant %}the merchant name{% else %}the description with words containing digits removed{% endif %};
+                {{ t.others_with_key }} other transaction{{ "" if t.others_with_key == 1 else "s" }} share{{ "s" if t.others_with_key == 1 else "" }} it)</span></div>
+            {% if t.suggested_category %}<div>Plaid's suggested category: <b data-field="Plaid's suggested category">{{ t.suggested_category }}</b>
+              {% if t.suggestion and (t.category or "").lower() != t.suggestion.name.lower() %}
+              <button type="button" class="btn btn-sm btn-outline-primary py-0 ms-2" data-field="suggestion choice"
+                      hx-post="/transactions/{{ t.plaid_id }}/suggestion?{{ query }}" hx-target="#tx-list"
+                      title="{% if not t.suggestion.exists %}Adds a {{ t.suggestion.type }} category with this name, then {% endif %}sets it on this transaction">
+                {% if t.suggestion.exists %}Use{% else %}Add and use{% endif %} {{ t.suggestion.name }}</button>
+              {% endif %}</div>{% endif %}
+            {% if t.payment_channel %}<div>Payment channel: <b data-field="Payment channel">{{ t.payment_channel }}</b></div>{% endif %}
+            {% if t.authorized_date %}<div>Authorized date: <b data-field="Authorized date">{{ t.authorized_date | short_date }}</b></div>{% endif %}
+            <div class="text-muted" data-field="category source">{% if t.category_set_individually %}Set by you for this transaction only (never overwritten){% elif t.category %}Set by a saved categorization{% else %}No category yet{% endif %}</div>
+            {# A display name applies to every transaction with the key at once: no "How should this apply?" step. #}
+            {% set with_key = t.others_with_key + 1 %}
+            <form class="mt-2 d-flex align-items-center gap-2" hx-post="/transactions/{{ t.plaid_id }}/display-name?{{ query }}"
+                  hx-trigger="submit, change" hx-target="#tx-list" hx-sync="this:drop">
+              <label class="small fw-semibold" for="display-name-{{ t.plaid_id }}">Display name</label>
+              <input id="display-name-{{ t.plaid_id }}" name="display_name" class="form-control form-control-sm"
+                     style="max-width:260px" value="{{ t.display_name }}" placeholder="{{ t.bank_name }}"
+                     aria-describedby="display-name-help-{{ t.plaid_id }}" data-field="Display name">
+              <button type="submit" class="btn btn-sm btn-outline-secondary">Save</button>
+            </form>
+            <div class="form-text" id="display-name-help-{{ t.plaid_id }}" data-field="display name help">
+              {%- if with_key == 1 %}Shown on the 1 transaction with this matching key{% else %}Shown on all {{ with_key }} transactions with this matching key{% endif -%}
+            </div>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="text-center text-muted py-4">{% if needs %}Nothing needs a category in this month.{% else %}No transactions.{% endif %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{# Change history: every category change, newest first, each with its own Undo. #}
+<div class="card mb-5" id="recent">
+  <div class="card-header fw-semibold">Recent changes</div>
+  {% if recent_changes %}
+  <ul class="list-group list-group-flush">
+    {% for c in recent_changes %}
+    <li class="list-group-item d-flex align-items-center gap-2{% if c.undone %} text-muted{% endif %}" data-row="change-{{ c.id }}">
+      {% if c.kind == "bulk" %}<span class="badge text-bg-primary" data-field="kind">Bulk</span>
+      {% else %}<span class="badge text-bg-secondary" data-field="kind">Single</span>{% endif %}
+      <div class="flex-grow-1">
+        <div data-field="text">{% if c.kind == "bulk" %}Set <b>{{ c.category_name }}</b> on <b>{{ c.transactions }}</b> transaction{{ "" if c.transactions == 1 else "s" }} like <code>{{ c.matching_key }}</code>
+          {%- else %}Set <b>{{ c.category_name }}</b> on <b>{{ c.transaction_name }}</b> ({{ c.transaction_date | short_date }}){% endif %}</div>
+        <div class="small text-muted" data-field="time">{{ c.made_at | sync_time }}</div>
+      </div>
+      {% if c.undone %}
+      <span class="badge text-bg-light border text-muted" data-field="status">Undone</span>
+      <button type="button" class="btn btn-sm btn-outline-dark" disabled>Undo</button>
+      {% else %}
+      <button type="button" class="btn btn-sm btn-outline-dark" hx-post="/changes/{{ c.id }}/undo?{{ query }}"
+              hx-target="#tx-list">Undo</button>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="p-3 text-muted">No changes yet. Change a category and it shows up here with an Undo button.</div>
+  {% endif %}
+</div>
+{% endif %}
+<script type="application/json" id="picker-data">{{ picker_data | tojson }}</script>

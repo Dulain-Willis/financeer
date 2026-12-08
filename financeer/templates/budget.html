@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% from "_empty_state.html" import empty_state %}
+{% block title %}Budget{% endblock %}
+
+{# A bar of spending against a budget (a budget.Measure). #}
+{% macro bar(m, large=false) %}
+<div class="progress{% if large %} lg{% endif %}" role="progressbar" aria-label="Spent vs planned"
+     aria-valuenow="{{ m.percent }}" aria-valuemin="0" aria-valuemax="100" data-field="bar">
+  <div class="progress-bar {{ {'over': 'bar-over', 'near': 'bar-warn', 'ok': 'bg-success'}[m.state] }}" style="width:{{ m.percent }}%"></div>
+</div>
+{% endmacro %}
+
+{# Bar, Spent, Planned and Status cells. With no budget: spending only, no bar and no red. #}
+{% macro measure_cells(m, large=false) %}
+<td>{% if m.has_budget %}{{ bar(m, large) }}{% endif %}</td>
+<td class="text-end amount" data-field="spent">{{ m.spent_cents | dollars }}</td>
+<td class="text-end amount" data-field="planned">{% if m.has_budget %}{{ m.budget_cents | dollars }}{% else %}<span class="text-muted">&mdash;</span>{% endif %}</td>
+<td class="text-end" data-field="status">
+  {% if not m.has_budget %}<span class="text-muted small">No budget</span>
+  {% elif m.over %}<span class="over-text">Over by {{ m.over_by_cents | dollars }}</span>
+  {% else %}<span class="text-muted">{{ m.left_cents | dollars }} left</span>{% endif %}
+</td>
+{% endmacro %}
+
+{% block content %}
+<div class="d-flex align-items-center gap-3 mb-3">
+  <h1 class="h4 m-0">Budget</h1>
+  {# Only full months, plus the current month, which shows live. #}
+  <form method="get" action="/">
+    <select name="month" class="form-select w-auto" aria-label="Month" onchange="this.form.submit()">
+      {% for m in months %}
+      <option value="{{ m.value }}"{% if m.value == month %} selected{% endif %}>{{ m.label }}</option>
+      {% endfor %}
+    </select>
+  </form>
+</div>
+
+{% if not has_transactions %}
+{{ empty_state("bi-pie-chart", "No transactions yet",
+   "Once your bank is connected and synced, each month's spending against your Category budgets shows here.") }}
+{% else %}
+<div class="row g-3 mb-3" data-row="totals">
+  <div class="col-md-4"><div class="card money-card"><div class="card-body">
+    <div class="text-muted small">Money in</div>
+    <div class="num amount-in" data-field="money-in">{{ budget.money_in_cents | dollars }}</div>
+  </div></div></div>
+  <div class="col-md-4"><div class="card money-card"><div class="card-body">
+    <div class="text-muted small">Money out</div>
+    <div class="num" data-field="money-out">{{ budget.money_out_cents | dollars }}</div>
+  </div></div></div>
+  <div class="col-md-4"><div class="card money-card"><div class="card-body">
+    <div class="text-muted small">Spending budget (Spending categories only)</div>
+    {% if budget.spending.has_budget %}
+    <div class="num"><span data-field="budget-spent">{{ budget.spending.budgeted_spent_cents | dollars }}</span>
+      <span class="fs-6 text-muted">of <span data-field="budget-planned">{{ budget.spending.budget_cents | dollars }}</span></span></div>
+    {{ bar(budget.spending) }}
+    {% else %}
+    <div class="text-muted pt-2">No Category budgets yet. <a href="/categories">Set them</a>.</div>
+    {% endif %}
+  </div></div></div>
+</div>
+{% if budget.pending_count %}
+<div class="small text-muted mb-3" data-row="totals" data-field="pending">{{ budget.pending_count }} pending transaction{{ "" if budget.pending_count == 1 else "s" }} not counted in any total.</div>
+{% endif %}
+
+{% if budget.needs_category_count %}
+{% set n = budget.needs_category_count %}
+{% set needs_link = "/transactions?month=" ~ month ~ "&needs=1" %}
+<div class="alert alert-warning d-flex justify-content-between align-items-center mt-3" data-row="needs">
+  <a class="alert-link" href="{{ needs_link }}" data-field="message">{{ n }} transaction{{ "" if n == 1 else "s" }} ({{ budget.needs_category_cents | dollars }}) {{ "needs" if n == 1 else "need" }} a category</a>
+  <a class="btn btn-sm btn-warning" href="{{ needs_link }}">Categorize them</a>
+</div>
+{% endif %}
+
+<div class="card mt-3">
+  <table class="table mb-0 align-middle">
+    <thead><tr><th>Category</th><th style="width:34%">Spent vs planned</th><th class="text-end">Spent</th><th class="text-end">Planned</th><th class="text-end">Status</th></tr></thead>
+    <tbody>
+      {% for g in budget.groups %}
+      <tr class="group-row" data-row="group-{{ g.name }}">
+        <td data-field="name">{{ g.name }}</td>
+        {{ measure_cells(g) }}
+      </tr>
+      {% for c in g.categories %}
+      <tr data-row="category-{{ c.id }}">
+        <td class="ps-4"><span data-field="name">{{ c.name }}</span>
+          {% if c.archived %}<span class="text-muted small">(archived)</span>{% endif %}
+          {% if c.over %}<span class="badge text-bg-danger" data-field="badge">over budget</span>{% endif %}</td>
+        {{ measure_cells(c, large=true) }}
+      </tr>
+      {% endfor %}
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+<p class="text-muted small mt-4">Bars measure Spending categories only, against the categories that have a budget; a category without one shows its spending only. Money in is never netted against Money out. Changing a Category budget applies from the current month onward (<a href="/categories">edit budgets</a>).</p>
+{% endblock %}

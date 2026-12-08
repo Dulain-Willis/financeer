@@ -1,0 +1,36 @@
+{# "How should this apply?": the body of #scope-modal, filled in by static/app.js before a category change. #}
+{% set n = step.others | length %}
+<div class="scope-step" data-row="scope">
+  <p class="mb-2" data-field="change">Set <b>{{ step.name }}</b> ({{ step.amount_cents | money }}, {{ step.date | short_date }})
+    to <span class="badge text-bg-dark">{{ step.category_name }}</span></p>
+  <div class="form-check mb-2">
+    <input class="form-check-input" type="radio" name="scope" id="scope-one" value="one" checked>
+    <label class="form-check-label" for="scope-one"><b>Just this one</b></label>
+  </div>
+  <div class="form-check">
+    <input class="form-check-input" type="radio" name="scope" id="scope-all" value="all">
+    <label class="form-check-label" for="scope-all"><b data-field="also apply">{% if n %}Also apply to the {{ n }} other{{ "s" if n != 1 }} like it{% else %}Also apply to future ones like it{% endif %}</b>
+      <div class="small text-muted">Creates a saved categorization for <code data-field="matching key">{{ step.matching_key }}</code>{% if not n %}: no other transaction has it yet{% endif %}</div></label>
+  </div>
+  {% if n or step.individually_set %}
+  <div class="ms-4 mt-2">
+    <ul class="list-group preview dim">
+      {% for m in step.others %}
+      <li class="list-group-item d-flex justify-content-between small py-1{% if loop.index > 3 %} d-none{% endif %}"
+          {% if loop.index > 3 %}data-more {% endif %}data-row="match-{{ m.plaid_id }}" data-field="match">
+        <span>{{ m.date | short_date }} &middot; {{ m.name }}</span>
+        <span><span class="amount">{{ m.amount_cents | money }}</span> <span class="text-muted">now: {{ m.category or "none" }}</span></span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if n > 3 %}<button type="button" class="btn btn-link btn-sm p-0 mt-1 show-all">Show all {{ n }}</button>{% endif %}
+    {% if step.individually_set %}
+    <div class="small text-muted mt-1" data-field="skipped">{{ step.individually_set }} with the same key you set individually will not be changed.</div>
+    {% endif %}
+  </div>
+  {% endif %}
+  <div class="d-flex gap-2 justify-content-end mt-3">
+    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+    <button type="button" class="btn btn-primary apply">Apply</button>
+  </div>
+</div>
