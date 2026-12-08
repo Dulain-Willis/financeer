@@ -4,23 +4,55 @@
 can pass a temporary database and a fake Plaid. `clock` gives the current time
 (tests pass a fixed one). `main` is the `financeer`
 command: it reads the config and serves the app with uvicorn.
+
+Access tokens never reach a page: routes get a token only from the
+Connection module, hand it straight to Plaid or Sync, and render a
+`ConnectionStatus`, which holds none.
 """
 from contextlib import closing
 from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
+import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
 
-from financeer import db, months, sync, transactions
-from financeer.plaid_adapter import PlaidAdapter
+from financeer import connection, db, months, sync, transactions
+from financeer.plaid_adapter import PlaidAdapter, PlaidError
 
 PACKAGE_DIR = Path(__file__).parent
 
-templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
+
+def connection_context(request: Request) -> dict:
+    """Every page gets the connection status, for the Reconnect banner."""
+    with closing(db.connect(request.app.state.db_path)) as conn:
+        return {"connection": connection.status(conn, request.app.state.env_token)}
+
+
+templates = Jinja2Templates(directory=PACKAGE_DIR / "templates", context_processors=[connection_context])
+
+
+class LinkTokenRequest(BaseModel):
+    mode: str  # "new" (a new connection) or "update" (Reconnect)
+    confirm_new_slot: bool = False
+
+
+class ExchangeRequest(BaseModel):
+    public_token: str
+
+
+def refused(message: str, status_code: int = 409) -> JSONResponse:
+    return JSONResponse({"error": message}, status_code=status_code)
+
+
+def plaid_failed(error: Exception) -> JSONResponse:
+    if isinstance(error, PlaidError):
+        return refused(f"Plaid returned an error ({error.error_code or 'unknown'}). Try again later.", 502)
+    return refused("Could not reach Plaid. Check the internet connection and try again.", 502)
 
 
 def money(cents: int) -> str:
@@ -46,13 +78,19 @@ templates.env.filters.update(money=money, short_date=short_date, sync_time=sync_
 
 
 def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
-               clock: Callable[[], datetime] = datetime.now) -> FastAPI:
-    """`access_token` is the Plaid access token from the environment ("" if none)."""
+               clock: Callable[[], datetime] = datetime.now, plaid_redirect_uri: str = "") -> FastAPI:
+    """`access_token` is the Plaid access token from the environment ("" if none).
+
+    It wins over a token stored by the Connect flow. `plaid_redirect_uri` is the
+    app's HTTPS address + /oauth-return, for banks that sign in with OAuth.
+    """
     db.migrate(db_path)
+    env_token = access_token
 
     app = FastAPI(title="financeer", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.db_path = db_path
     app.state.plaid = plaid
+    app.state.env_token = env_token
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
 
     def page(request: Request, template: str, section: str) -> HTMLResponse:
@@ -68,21 +106,24 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         with closing(db.connect(db_path)) as conn:
             offered = months.offered_months(transactions.history_start(conn), clock().date())
             month = month or offered[0].value
-            connection = conn.execute("SELECT * FROM connection").fetchone()
+            status = connection.status(conn, env_token)
             return templates.TemplateResponse(request, "transactions.html", {
                 "section": "transactions",
                 "months": offered,
                 "month": month,
                 "transactions": transactions.transactions_in_month(conn, month),
-                "last_synced_at": connection["last_synced_at"],
-                "sync_error": connection["last_sync_error"],
+                "last_synced_at": status.last_synced_at,
+                "sync_error": status.last_sync_error,
             })
+
+    def sync_with_token_in_effect() -> sync.SyncResult:
+        with closing(db.connect(db_path)) as conn:
+            return sync.sync(conn, plaid, connection.access_token(conn, env_token), clock())
 
     @app.post("/sync")
     def sync_now(month: str | None = None):
         """The "Refresh now" button: sync, then show the Transactions page again."""
-        with closing(db.connect(db_path)) as conn:
-            sync.sync(conn, plaid, access_token, clock())
+        sync_with_token_in_effect()
         target = f"/transactions?month={month}" if month else "/transactions"
         return RedirectResponse(target, status_code=303)
 
@@ -91,8 +132,56 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         return page(request, "categories.html", "categories")
 
     @app.get("/settings", response_class=HTMLResponse)
-    def settings(request: Request):
-        return page(request, "settings.html", "settings")
+    def settings(request: Request, synced: int | None = None):
+        with closing(db.connect(db_path)) as conn:
+            connection.check_with_plaid(conn, plaid, env_token)  # bank name, expired login
+        return templates.TemplateResponse(request, "settings.html", {"section": "settings", "synced": synced})
+
+    @app.post("/settings/refresh")
+    def settings_refresh():
+        """Refresh now on Settings: sync, then show Settings again."""
+        result = sync_with_token_in_effect()
+        target = "/settings" if result.error else f"/settings?synced={result.added}"
+        return RedirectResponse(target, status_code=303)
+
+    # --- the Connect flow, called by static/connect.js around Plaid Link ---
+
+    @app.post("/connect/link-token")
+    def link_token(body: LinkTokenRequest):
+        with closing(db.connect(db_path)) as conn:
+            try:
+                token = connection.create_link_token(conn, plaid, env_token, body.mode, plaid_redirect_uri,
+                                                     body.confirm_new_slot)
+            except connection.ConnectionRefused as error:
+                return refused(str(error))
+            except (PlaidError, httpx.HTTPError) as error:
+                return plaid_failed(error)
+        return {"link_token": token, "mode": body.mode}
+
+    @app.post("/connect/exchange")
+    def exchange(body: ExchangeRequest):
+        """Plaid Link finished a new connection: store its token."""
+        with closing(db.connect(db_path)) as conn:
+            try:
+                connection.store_new_connection(conn, plaid, env_token, body.public_token)
+            except connection.ConnectionRefused as error:
+                return refused(str(error))
+            except (PlaidError, httpx.HTTPError) as error:
+                return plaid_failed(error)
+        return {"connected": True}
+
+    @app.post("/connect/reconnected")
+    def reconnected():
+        """Plaid Link finished update mode: the login works again, so sync."""
+        with closing(db.connect(db_path)) as conn:
+            connection.mark_reconnected(conn)
+        result = sync_with_token_in_effect()
+        return {"reconnected": True, "sync_error": result.error}
+
+    @app.get("/oauth-return", response_class=HTMLResponse)
+    def oauth_return(request: Request):
+        """Where an OAuth bank sends the browser back to finish Plaid Link."""
+        return templates.TemplateResponse(request, "oauth_return.html", {"section": "settings"})
 
     return app
 
@@ -106,5 +195,6 @@ def main() -> None:
 
     config = load_config()
     plaid = HttpPlaidAdapter(config.plaid_client_id, config.plaid_secret, config.plaid_env)
-    app = create_app(db_path=config.db_path, plaid=plaid, access_token=config.plaid_access_token)
+    app = create_app(db_path=config.db_path, plaid=plaid, access_token=config.plaid_access_token,
+                     plaid_redirect_uri=config.plaid_redirect_uri)
     uvicorn.run(app, host=config.host, port=config.port)

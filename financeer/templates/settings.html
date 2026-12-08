@@ -1,10 +1,86 @@
 {% extends "base.html" %}
-{% from "_empty_state.html" import empty_state %}
 {% block title %}Settings{% endblock %}
 {% block content %}
 <h1 class="h4 mb-3">Settings</h1>
-<div style="max-width: 720px">
-{{ empty_state("bi-bank", "Bank connection",
-   "Connection status and the last sync time will show here.") }}
+<div class="card" style="max-width: 720px">
+  <div class="card-header fw-semibold">Bank connection (Plaid)</div>
+  <div class="card-body">
+    {% if connection.connected %}
+    <div class="d-flex align-items-center gap-2 mb-1">
+      <span class="badge text-bg-success" data-field="status">Connected</span>
+      <b data-field="bank">{{ connection.institution_name or "Your bank" }}</b>
+    </div>
+    {% if connection.from_environment %}
+    <div class="small text-muted">Using the access token from the environment (PLAID_ACCESS_TOKEN).</div>
+    {% endif %}
+    <div class="text-muted mb-3" data-field="last-synced">Last synced: {{ connection.last_synced_at | sync_time if connection.last_synced_at else "never" }}</div>
+
+    {% if synced is not none and not connection.last_sync_error %}
+    <div class="alert alert-success py-2" role="status">Synced: {{ synced }} new transaction{{ "" if synced == 1 else "s" }}</div>
+    {% endif %}
+    {% if connection.last_sync_error %}
+    <div class="alert alert-danger py-2" role="alert">
+      <div class="fw-semibold">The last sync failed.</div>
+      <div>{{ connection.last_sync_error }}</div>
+    </div>
+    {% endif %}
+
+    <div class="d-flex gap-2">
+      <form method="post" action="/settings/refresh"
+            onsubmit="const b = this.querySelector('button'); b.disabled = true; b.textContent = 'Refreshing...';">
+        <button type="submit" class="btn btn-primary">Refresh now</button>
+      </form>
+      <button type="button" class="btn btn-outline-secondary" data-plaid-link="update">Reconnect</button>
+    </div>
+    <div class="form-text mt-2">Reconnect fixes a broken login for this same connection. It does not use up a Plaid slot.</div>
+    <div class="text-danger small mt-2" data-connect-error></div>
+    <hr>
+    {% if connection.from_environment %}
+    <div class="text-muted small">To connect a different bank, remove PLAID_ACCESS_TOKEN from the environment first.</div>
+    {% else %}
+    <details>
+      <summary class="text-muted small">Connect a different bank (advanced)</summary>
+      <div class="mt-2">
+        <button type="button" class="btn btn-sm btn-outline-danger" data-bs-toggle="modal" data-bs-target="#slot-warning">Connect a new bank...</button>
+      </div>
+    </details>
+
+    {# A brand-new connection uses one of a limited number of Plaid slots, for good. #}
+    <div class="modal fade" id="slot-warning" tabindex="-1" aria-labelledby="slot-warning-title" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h2 class="modal-title h5" id="slot-warning-title">Use up a Plaid slot?</h2>
+            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+          </div>
+          <div class="modal-body">
+            <div class="alert alert-warning">You already have a connection. A <b>new</b> connection uses one of a limited number of Plaid slots, and slots cannot be given back. If your existing connection just needs fixing, use <b>Reconnect</b> instead.</div>
+            <div class="form-check">
+              <input class="form-check-input" type="checkbox" id="slot-understood"
+                     onchange="document.getElementById('slot-continue').disabled = !this.checked">
+              <label class="form-check-label" for="slot-understood">I understand this uses a slot</label>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+            <button type="button" class="btn btn-danger" id="slot-continue" disabled
+                    data-plaid-link="new" data-confirm-new-slot>Continue to Plaid</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    {% endif %}
+
+    {% else %}
+    <div class="d-flex align-items-center gap-2 mb-3">
+      <span class="badge text-bg-secondary" data-field="status">Not connected</span>
+    </div>
+    <p class="text-muted">Sign in to your bank through Plaid. The app keeps the access token in its own database.</p>
+    <button type="button" class="btn btn-primary" data-plaid-link="new">Connect a bank</button>
+    <div class="form-text mt-2">Connecting uses one of your Plaid connection slots.
+      If you already have a Plaid access token, put it in PLAID_ACCESS_TOKEN instead.</div>
+    <div class="text-danger small mt-2" data-connect-error></div>
+    {% endif %}
+  </div>
 </div>
 {% endblock %}
