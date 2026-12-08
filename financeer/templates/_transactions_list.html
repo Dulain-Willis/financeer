@@ -51,6 +51,7 @@
           <td>
             <span class="fw-medium" data-field="name">{{ t.name }}</span>
             {% if t.pending %}<span class="badge text-bg-secondary" data-field="status">pending</span>{% endif %}
+            {% if t.from_saved_categorization and not t.pending %}<span class="saved-note" data-field="saved" title="Category came from a saved categorization">saved</span>{% endif %}
           </td>
           <td><input name="note" class="form-control form-control-sm note-input" placeholder="Add a note" aria-label="Note"
                      value="{{ t.note }}" data-field="note"
@@ -77,7 +78,7 @@
               {% endif %}</div>{% endif %}
             {% if t.payment_channel %}<div>Payment channel: <b data-field="Payment channel">{{ t.payment_channel }}</b></div>{% endif %}
             {% if t.authorized_date %}<div>Authorized date: <b data-field="Authorized date">{{ t.authorized_date | short_date }}</b></div>{% endif %}
-            <div class="text-muted" data-field="category source">{% if t.category_set_individually %}Set by you for this transaction only (never overwritten){% else %}No category yet{% endif %}</div>
+            <div class="text-muted" data-field="category source">{% if t.category_set_individually %}Set by you for this transaction only (never overwritten){% elif t.category %}Set by a saved categorization{% else %}No category yet{% endif %}</div>
           </td>
         </tr>
         {% else %}

@@ -109,3 +109,22 @@ def test_plain_form_posts_return_to_the_categories_tab(client):
 def test_unknown_categories_are_rejected(client):
     for action in ("archive", "restore", "delete"):
         assert client.post(f"/categories/9999/{action}").status_code == 404
+
+
+def test_a_category_a_saved_categorization_uses_can_only_be_archived(client, fake_plaid):
+    fake_plaid.add("cafe-1", date="2026-12-05", amount="4.50", name="CORNER CAFE 1", merchant_name="Corner Cafe")
+    fake_plaid.add("cafe-2", date="2026-12-09", amount="6.25", name="CORNER CAFE 2", merchant_name="Corner Cafe")
+    client.post("/sync")
+    gifts = category_id(client, "Gifts")
+    client.post("/transactions/cafe-1/category", data={"category_id": gifts, "scope": "all"})
+    for plaid_id in ("cafe-1", "cafe-2"):  # no transaction keeps Gifts; the saved categorization still has it
+        client.post(f"/transactions/{plaid_id}/category",
+                    data={"category_id": category_id(client, "Dining out"), "scope": "one"})
+
+    assert row(client.get("/categories").text, f"category-{gifts}")["action"] == "Archive"
+    response = client.post(f"/categories/{gifts}/delete", headers=HX)
+
+    assert response.status_code == 422
+    assert "A saved categorization uses this category. Archive it instead." in response.text
+    assert "Gifts" in table_names(client.get("/categories").text)
+    assert client.post(f"/categories/{gifts}/archive").status_code == 200

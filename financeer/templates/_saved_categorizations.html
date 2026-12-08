@@ -1,9 +1,24 @@
-{# The Saved categorizations tab: ticket #8 fills in the list. #}
+{# The Saved categorizations tab. Delete swaps in a fresh copy of this table. #}
 <div class="card">
   <table class="table align-middle mb-0">
     <thead><tr><th>Display name</th><th>Matching key</th><th>Category</th><th class="text-end">Matching transactions</th><th></th></tr></thead>
     <tbody>
+      {% for s in saved_categorizations %}
+      <tr data-row="saved-{{ s.id }}">
+        <td data-field="display name">{{ s.display_name }}</td>
+        <td><code data-field="matching key">{{ s.matching_key }}</code></td>
+        <td data-field="category">{{ s.category }}</td>
+        <td class="text-end" data-field="matching transactions">{{ s.matching_transactions }}</td>
+        <td class="text-end">
+          {# The first click arms it ("Really delete?"); the second deletes (static/app.js). #}
+          <button type="button" class="btn btn-sm btn-outline-danger" data-arm="Really delete?"
+                  hx-post="/saved-categorizations/{{ s.id }}/delete" hx-trigger="confirmed"
+                  hx-target="#saved-categorizations">Delete</button>
+        </td>
+      </tr>
+      {% else %}
       <tr><td colspan="5" class="text-center text-muted py-3">No saved categorizations.</td></tr>
+      {% endfor %}
     </tbody>
   </table>
 </div>

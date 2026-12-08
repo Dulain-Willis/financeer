@@ -8,7 +8,9 @@ existing data is never lost or half-updated.
 A transaction's owner fields (category, set-individually flag, note) are
 never overwritten by Plaid's data. When a pending transaction posts, Plaid
 removes the pending one and adds a posted one that points back at it; the
-posted one takes over the pending one's owner fields.
+posted one takes over the pending one's owner fields. A transaction still
+without a category then gets the saved categorization for its matching key,
+if there is one.
 """
 import sqlite3
 from dataclasses import dataclass
@@ -16,7 +18,7 @@ from datetime import datetime
 
 import httpx
 
-from financeer import connection
+from financeer import categorization, connection
 from financeer.matching import matching_key
 from financeer.plaid_adapter import LOGIN_REQUIRED, PlaidAdapter, PlaidError, PlaidTransaction
 
@@ -98,6 +100,8 @@ def _upsert(conn: sqlite3.Connection, tx: PlaidTransaction) -> None:
     )
     if tx.pending_plaid_id:
         _carry_over_from_pending(conn, posted_id=tx.plaid_id, pending_id=tx.pending_plaid_id)
+    # Still no category: a saved categorization for its matching key gives it one.
+    categorization.apply_saved_categorization(conn, tx.plaid_id)
 
 
 def _carry_over_from_pending(conn: sqlite3.Connection, posted_id: str, pending_id: str) -> None:

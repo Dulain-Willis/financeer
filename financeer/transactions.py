@@ -14,6 +14,7 @@ class TransactionRow:
     pending: bool
     category: str | None
     category_set_individually: bool
+    from_saved_categorization: bool  # its category is the one its key's saved categorization gives
     note: str
     # Shown when the row is expanded; None means "hide this line".
     original_description: str
@@ -38,7 +39,10 @@ def transactions_in_month(conn: sqlite3.Connection, month: str, needs_category: 
         """
         SELECT t.*, c.name AS category_name,
                (SELECT COUNT(*) FROM transactions o
-                WHERE o.matching_key = t.matching_key AND o.id != t.id) AS others_with_key
+                WHERE o.matching_key = t.matching_key AND o.id != t.id) AS others_with_key,
+               (t.category_set_individually = 0 AND EXISTS (
+                   SELECT 1 FROM saved_categorizations s
+                   WHERE s.matching_key = t.matching_key AND s.category_id = t.category_id)) AS from_saved
         FROM transactions t
         LEFT JOIN categories c ON c.id = t.category_id
         WHERE substr(t.date, 1, 7) = ?
@@ -56,6 +60,7 @@ def transactions_in_month(conn: sqlite3.Connection, month: str, needs_category: 
             pending=bool(r["pending"]),
             category=r["category_name"],
             category_set_individually=bool(r["category_set_individually"]),
+            from_saved_categorization=bool(r["from_saved"]),
             note=r["note"],
             original_description=r["original_description"] or r["name"],
             matching_key=r["matching_key"],

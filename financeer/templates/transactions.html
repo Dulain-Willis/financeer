@@ -5,4 +5,16 @@
 <div id="tx-list">
 {% include "_transactions_list.html" %}
 </div>
+{# "How should this apply?" before a category change; static/app.js fills in the body. #}
+<div class="modal fade" id="scope-modal" tabindex="-1" aria-labelledby="scope-modal-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="scope-modal-title">How should this apply?</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body"></div>
+    </div>
+  </div>
+</div>
 {% endblock %}

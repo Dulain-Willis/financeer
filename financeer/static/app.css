@@ -35,6 +35,8 @@ body { background: #f5f6f8; }
 .plain-input { border: 1px solid transparent; background: transparent; }
 .plain-input:hover { border-color: #ced4da; background: #fff; }
 .plain-input:focus { border-color: #86b7fe; background: #fff; }
-
-/* Categories page: inactive tabs in black text */
-.nav-tabs .nav-link:not(.active) { color: #212529; }
+.nav-tabs .nav-link:not(.active){color:#212529}  /* inactive tabs: black text (spec) */
+/* Saved categorizations (from prototypes/assets/app.css) */
+.saved-note{font-size:.75rem;color:#6c757d;font-weight:400}
+.scope-step .preview{max-height:200px;overflow:auto}
+.scope-step .preview.dim{opacity:.55}

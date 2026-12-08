@@ -286,7 +286,8 @@ def _group(conn: sqlite3.Connection, group_id: int) -> sqlite3.Row:
 #
 # An archived category is left out of categories() and so out of every
 # dropdown, the Categories table and future budgets. Transactions keep it, so
-# past months still show it. Only a category no transaction uses can be deleted.
+# past months still show it. Only a category no transaction or saved
+# categorization uses can be deleted.
 
 def archived_categories(conn: sqlite3.Connection) -> list[Category]:
     rows = conn.execute(
@@ -316,8 +317,11 @@ def spending_categories(conn: sqlite3.Connection, include_archived: bool = False
 
 
 def categories_in_use(conn: sqlite3.Connection) -> set[int]:
-    """Ids of categories that at least one transaction (posted or pending) has."""
-    return {r[0] for r in conn.execute("SELECT DISTINCT category_id FROM transactions WHERE category_id IS NOT NULL")}
+    """Ids of categories that a transaction (posted or pending) or a saved
+    categorization uses: these can be archived but not deleted."""
+    return {r[0] for r in conn.execute(
+        "SELECT category_id FROM transactions WHERE category_id IS NOT NULL "
+        "UNION SELECT category_id FROM saved_categorizations")}
 
 
 def archive_category(conn: sqlite3.Connection, category_id: int) -> None:
@@ -333,9 +337,190 @@ def restore_category(conn: sqlite3.Connection, category_id: int) -> None:
 
 
 def delete_category(conn: sqlite3.Connection, category_id: int) -> None:
-    """Delete a category no transaction uses. Raises CategoryError otherwise."""
+    """Delete a category no transaction or saved categorization uses. Raises CategoryError otherwise."""
     _category(conn, category_id)
-    if category_id in categories_in_use(conn):
+    if conn.execute("SELECT 1 FROM transactions WHERE category_id = ?", (category_id,)).fetchone():
         raise CategoryError("This category has transactions. Archive it instead.")
+    if conn.execute("SELECT 1 FROM saved_categorizations WHERE category_id = ?", (category_id,)).fetchone():
+        raise CategoryError("A saved categorization uses this category. Archive it instead.")
     with conn:
         conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))
+
+
+# --- saved categorizations -------------------------------------------------
+#
+# A saved categorization says: transactions with this matching key get this
+# category. It is only ever made when the owner chooses "Also apply to the N
+# others like it". It never touches a transaction set individually.
+
+ONE, ALL = "one", "all"  # the two answers to "How should this apply?"
+
+
+@dataclass(frozen=True)
+class Match:
+    """A transaction in the "Also apply" preview."""
+    plaid_id: str
+    date: str
+    name: str
+    amount_cents: int
+    category: str | None  # its category now
+
+
+@dataclass(frozen=True)
+class ScopeStep:
+    """What "How should this apply?" shows before a category change."""
+    plaid_id: str
+    date: str
+    name: str
+    amount_cents: int
+    category_name: str  # the category being chosen
+    matching_key: str
+    others: list[Match]  # what "Also apply" would change besides this one, newest first
+    individually_set: int  # transactions with the key that "Also apply" leaves alone
+
+
+@dataclass(frozen=True)
+class PriorState:
+    """A transaction's category before a change, so it can be restored exactly."""
+    plaid_id: str
+    category_id: int | None
+    category_set_individually: bool
+
+
+@dataclass(frozen=True)
+class BulkChange:
+    """What one "Also apply" did: every transaction it changed with its prior
+    state, and the saved categorization it created or changed."""
+    category_id: int
+    category_name: str
+    matching_key: str
+    saved_categorization_id: int
+    # The key's saved categorization's category before: None means this change created it.
+    previous_saved_category_id: int | None
+    changed: list[PriorState]
+
+
+@dataclass(frozen=True)
+class SavedCategorization:
+    id: int
+    matching_key: str
+    display_name: str  # what the list shows for the key's newest transaction (display names: #10)
+    category: str
+    matching_transactions: int
+
+
+def scope_step(conn: sqlite3.Connection, plaid_id: str, category_id: int | None = None,
+               new_name: str | None = None) -> ScopeStep | None:
+    """The step for choosing `category_id`, or a new category named `new_name`,
+    on a transaction. None when no other transaction would change, so there is
+    nothing to ask. A new name that is empty or taken raises CategoryError."""
+    tx = _transaction(conn, plaid_id)
+    if category_id is not None:
+        category_name = _category(conn, category_id)["name"]
+    else:
+        category_name = _checked_name(conn, new_name or "")
+    same_key = _others_with_key(conn, tx)
+    changing = [r for r in same_key if r["category_id"] is None or r["category_id"] != category_id]
+    others = [r for r in changing if not r["category_set_individually"]]
+    if not others:
+        return None
+    return ScopeStep(
+        plaid_id=plaid_id, date=tx["date"], name=_list_name(tx), amount_cents=tx["amount_cents"],
+        category_name=category_name, matching_key=tx["matching_key"],
+        others=[Match(r["plaid_id"], r["date"], _list_name(r), r["amount_cents"], r["category_name"])
+                for r in others],
+        individually_set=len(changing) - len(others),
+    )
+
+
+def apply_to_matching(conn: sqlite3.Connection, plaid_id: str, category_id: int) -> BulkChange:
+    """"Also apply to the N others like it": save `category_id` for the
+    transaction's matching key and set it on that transaction and on every
+    other one with the key that was not set individually. One database
+    transaction. Returns what changed (for undo)."""
+    category = _category(conn, category_id)
+    tx = _transaction(conn, plaid_id)
+    key = tx["matching_key"]
+    targets = [tx] + [r for r in _others_with_key(conn, tx) if not r["category_set_individually"]]
+    existing = conn.execute("SELECT id, category_id FROM saved_categorizations WHERE matching_key = ?",
+                            (key,)).fetchone()
+    with conn:
+        if existing:
+            conn.execute("UPDATE saved_categorizations SET category_id = ? WHERE id = ?",
+                         (category_id, existing["id"]))
+            saved_id = existing["id"]
+        else:
+            saved_id = conn.execute("INSERT INTO saved_categorizations (matching_key, category_id) VALUES (?, ?)",
+                                    (key, category_id)).lastrowid
+        conn.executemany(
+            "UPDATE transactions SET category_id = ?, category_set_individually = 0 WHERE plaid_id = ?",
+            [(category_id, t["plaid_id"]) for t in targets])
+    return BulkChange(
+        category_id=category_id, category_name=category["name"], matching_key=key,
+        saved_categorization_id=saved_id,
+        previous_saved_category_id=existing["category_id"] if existing else None,
+        changed=[PriorState(t["plaid_id"], t["category_id"], bool(t["category_set_individually"]))
+                 for t in targets],
+    )
+
+
+def apply_new_to_matching(conn: sqlite3.Connection, plaid_id: str, name: str, type: str,
+                          group_id: int | None) -> BulkChange:
+    """"+ Add category" followed by "Also apply": add the category, then apply it."""
+    _transaction(conn, plaid_id)
+    return apply_to_matching(conn, plaid_id, add_category(conn, name, type, group_id))
+
+
+def apply_saved_categorization(conn: sqlite3.Connection, plaid_id: str) -> None:
+    """For sync: give a transaction that has no category the saved
+    categorization for its matching key, if there is one. Runs inside the
+    caller's database transaction."""
+    conn.execute(
+        """
+        UPDATE transactions
+        SET category_id = (SELECT s.category_id FROM saved_categorizations s
+                           WHERE s.matching_key = transactions.matching_key)
+        WHERE plaid_id = ? AND category_id IS NULL AND category_set_individually = 0
+        """,
+        (plaid_id,),
+    )
+
+
+def saved_categorizations(conn: sqlite3.Connection) -> list[SavedCategorization]:
+    rows = conn.execute(
+        """
+        SELECT s.id, s.matching_key, c.name AS category,
+               (SELECT COUNT(*) FROM transactions t WHERE t.matching_key = s.matching_key) AS matching,
+               (SELECT COALESCE(t.merchant_name, t.name) FROM transactions t
+                WHERE t.matching_key = s.matching_key ORDER BY t.date DESC, t.id DESC LIMIT 1) AS list_name
+        FROM saved_categorizations s JOIN categories c ON c.id = s.category_id
+        ORDER BY lower(s.matching_key)
+        """
+    ).fetchall()
+    return [SavedCategorization(r["id"], r["matching_key"], r["list_name"] or r["matching_key"], r["category"],
+                                r["matching"]) for r in rows]
+
+
+def delete_saved_categorization(conn: sqlite3.Connection, saved_id: int) -> None:
+    """Forget a saved categorization. Transactions keep the categories it gave them."""
+    with conn:
+        deleted = conn.execute("DELETE FROM saved_categorizations WHERE id = ?", (saved_id,)).rowcount
+    if not deleted:
+        raise NotFound(f"no saved categorization {saved_id}")
+
+
+def _others_with_key(conn: sqlite3.Connection, tx: sqlite3.Row) -> list[sqlite3.Row]:
+    """The other transactions with the same matching key, newest first."""
+    return conn.execute(
+        """
+        SELECT t.*, c.name AS category_name FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+        WHERE t.matching_key = ? AND t.id != ?
+        ORDER BY t.date DESC, t.id DESC
+        """,
+        (tx["matching_key"], tx["id"]),
+    ).fetchall()
+
+
+def _list_name(tx: sqlite3.Row) -> str:
+    """The name the Transactions list shows (display names will take over: #10)."""
+    return tx["merchant_name"] or tx["name"]
