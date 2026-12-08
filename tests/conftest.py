@@ -7,6 +7,7 @@ import os
 import socket
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,10 @@ from tests.fakes import FakePlaid
 # Playwright's Chromium lives inside the project's .venv (installed with the
 # same setting), not in a global cache.
 os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
+
+# Tests run on a fixed "now", so months and dates never depend on the real clock.
+NOW = datetime(2026, 12, 15, 9, 30)
+FAKE_ACCESS_TOKEN = "access-fake-token"
 
 SCREENSHOTS = Path(__file__).resolve().parent.parent / "screenshots"
 
@@ -36,7 +41,8 @@ def fake_plaid():
 
 @pytest.fixture
 def app(db_path, fake_plaid):
-    return create_app(db_path=db_path, plaid=fake_plaid)
+    return create_app(db_path=db_path, plaid=fake_plaid, access_token=FAKE_ACCESS_TOKEN,
+                      clock=lambda: NOW)
 
 
 @pytest.fixture

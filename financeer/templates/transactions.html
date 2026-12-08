@@ -2,7 +2,77 @@
 {% from "_empty_state.html" import empty_state %}
 {% block title %}Transactions{% endblock %}
 {% block content %}
-<h1 class="h4 mb-3">Transactions</h1>
+<div class="d-flex flex-wrap align-items-center gap-3 mb-3">
+  <h1 class="h4 m-0">Transactions</h1>
+  {# Only full months, plus the current month, which shows live. #}
+  <form method="get" action="/transactions">
+    <select name="month" class="form-select w-auto" aria-label="Month" onchange="this.form.submit()">
+      {% for m in months %}
+      <option value="{{ m.value }}"{% if m.value == month %} selected{% endif %}>{{ m.label }}</option>
+      {% endfor %}
+    </select>
+  </form>
+  <span class="flex-grow-1"></span>
+  {% if last_synced_at %}<span class="small text-muted" data-field="last-synced">Last synced {{ last_synced_at | sync_time }}</span>{% endif %}
+  <form method="post" action="/sync?month={{ month }}">
+    <button type="submit" class="btn btn-outline-primary"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh now</button>
+  </form>
+</div>
+
+{% if sync_error %}
+<div class="alert alert-danger" role="alert">
+  <div class="fw-semibold">The last sync failed.</div>
+  <div>{{ sync_error }}</div>
+  <div class="small mt-1">Your existing transactions are unchanged.</div>
+</div>
+{% endif %}
+
+{% if not last_synced_at and not transactions %}
 {{ empty_state("bi-list-ul", "No transactions yet",
-   "Transactions from your bank appear here after the first sync.") }}
+   "Transactions from your bank appear here after the first sync. Press Refresh now to sync.") }}
+{% else %}
+<div class="card mb-4">
+  <div class="table-responsive">
+    <table class="table table-hover mb-0">
+      <thead>
+        <tr><th style="width:30px"></th><th>Date</th><th>Name</th><th>Note</th><th>Category</th><th class="text-end">Amount</th></tr>
+      </thead>
+      <tbody>
+        {% for t in transactions %}
+        <tr class="tx-row{% if t.pending %} tx-pending{% endif %}" data-row="{{ t.plaid_id }}">
+          <td>
+            <button type="button" class="btn btn-sm btn-link p-0 toggle collapsed" data-bs-toggle="collapse"
+                    data-bs-target="#detail-{{ loop.index }}" aria-expanded="false" aria-controls="detail-{{ loop.index }}"
+                    title="Show details" aria-label="Show details"><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
+          </td>
+          <td class="text-nowrap text-muted" data-field="date">{{ t.date | short_date }}</td>
+          <td>
+            <span class="fw-medium" data-field="name">{{ t.name }}</span>
+            {% if t.pending %}<span class="badge text-bg-secondary" data-field="status">pending</span>{% endif %}
+          </td>
+          <td class="text-muted small" data-field="note">{{ t.note }}</td>
+          <td data-field="category">{% if t.category %}{{ t.category }}{% else %}<span class="text-muted small">No category</span>{% endif %}</td>
+          <td class="text-end amount{% if t.amount_cents > 0 %} amount-in{% endif %}" data-field="amount">{{ t.amount_cents | money }}</td>
+        </tr>
+        {# Expanded details. Lines with nothing to show are left out. #}
+        <tr class="detail collapse" id="detail-{{ loop.index }}" data-row="{{ t.plaid_id }}">
+          <td></td>
+          <td colspan="5">
+            <div>Original bank description: <code data-field="Original bank description">{{ t.original_description }}</code></div>
+            <div>Matching key: <code data-field="Matching key">{{ t.matching_key }}</code>
+              <span class="text-muted">({% if t.key_from_merchant %}the merchant name{% else %}the description with words containing digits removed{% endif %};
+                {{ t.others_with_key }} other transaction{{ "" if t.others_with_key == 1 else "s" }} share{{ "s" if t.others_with_key == 1 else "" }} it)</span></div>
+            {% if t.suggested_category %}<div>Plaid's suggested category: <b data-field="Plaid's suggested category">{{ t.suggested_category }}</b></div>{% endif %}
+            {% if t.payment_channel %}<div>Payment channel: <b data-field="Payment channel">{{ t.payment_channel }}</b></div>{% endif %}
+            {% if t.authorized_date %}<div>Authorized date: <b data-field="Authorized date">{{ t.authorized_date | short_date }}</b></div>{% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="text-center text-muted py-4">No transactions.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
 {% endblock %}
