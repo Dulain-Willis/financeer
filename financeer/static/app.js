@@ -93,8 +93,12 @@ var openBeforeSwap = [];
 document.addEventListener("htmx:beforeSwap", function (event) {
   if (event.detail.target.id === "tx-list") openBeforeSwap = openDetailRows();
 });
-document.addEventListener("htmx:afterSwap", function (event) {
-  if (event.detail.target.id === "tx-list") reopenDetailRows(openBeforeSwap);
+// Again after settling: htmx then resets the class of elements that keep their id
+// (the detail rows) to what the server sent, which closes them.
+["htmx:afterSwap", "htmx:afterSettle"].forEach(function (name) {
+  document.addEventListener(name, function (event) {
+    if (event.detail.target.id === "tx-list") reopenDetailRows(openBeforeSwap);
+  });
 });
 
 function replaceTransactionList(html) {

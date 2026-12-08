@@ -251,6 +251,18 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             categorization.set_note(conn, plaid_id, note)
         return Response(headers={"HX-Trigger": json.dumps({"showToast": {"message": "Note saved"}})})
 
+    @app.post("/transactions/{plaid_id}/display-name")
+    def save_display_name(request: Request, plaid_id: str, display_name: str = Form(""),
+                          month: str | None = None, needs: bool = False):
+        """The Display name field in the expanded row. Applies to every
+        transaction with the key at once: no "How should this apply?" step."""
+        with closing(db.connect(db_path)) as conn:
+            categorization.set_display_name(conn, plaid_id, display_name)
+            if request.headers.get("HX-Request") != "true":
+                return transactions_changed(request, conn, month, needs, "")
+            return templates.TemplateResponse(request, "_transactions_list.html",
+                                              transactions_context(conn, month, needs))
+
     def sync_with_token_in_effect() -> sync.SyncResult:
         with closing(db.connect(db_path)) as conn:
             return sync.sync(conn, plaid, connection.access_token(conn, env_token), clock())
