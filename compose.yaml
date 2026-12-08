@@ -1,0 +1,24 @@
+# Run the app: `docker compose up -d --build` (see the README).
+#
+# Plaid keys come from the environment file (.env). The database and its
+# backups live in ./data on the host, so they survive rebuilding or
+# recreating the container.
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # These win over the environment file: inside the container the app
+      # always listens on 0.0.0.0:8000 and keeps its data in /data.
+      FINANCEER_HOST: 0.0.0.0
+      FINANCEER_PORT: "8000"
+      FINANCEER_DATA_DIR: /data
+    # Run as your own user so the files in ./data belong to you.
+    user: "${FINANCEER_UID:-1000}:${FINANCEER_GID:-1000}"
+    volumes:
+      - ./data:/data
+    # Only reachable from this machine. `tailscale serve` makes it reachable
+    # from your tailnet over HTTPS. Never publish this port to the internet.
+    ports:
+      - "127.0.0.1:${FINANCEER_PORT:-8000}:8000"
