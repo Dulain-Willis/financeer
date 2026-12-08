@@ -79,6 +79,19 @@
             {% if t.payment_channel %}<div>Payment channel: <b data-field="Payment channel">{{ t.payment_channel }}</b></div>{% endif %}
             {% if t.authorized_date %}<div>Authorized date: <b data-field="Authorized date">{{ t.authorized_date | short_date }}</b></div>{% endif %}
             <div class="text-muted" data-field="category source">{% if t.category_set_individually %}Set by you for this transaction only (never overwritten){% elif t.category %}Set by a saved categorization{% else %}No category yet{% endif %}</div>
+            {# A display name applies to every transaction with the key at once: no "How should this apply?" step. #}
+            {% set with_key = t.others_with_key + 1 %}
+            <form class="mt-2 d-flex align-items-center gap-2" hx-post="/transactions/{{ t.plaid_id }}/display-name?{{ query }}"
+                  hx-trigger="submit, change" hx-target="#tx-list" hx-sync="this:drop">
+              <label class="small fw-semibold" for="display-name-{{ t.plaid_id }}">Display name</label>
+              <input id="display-name-{{ t.plaid_id }}" name="display_name" class="form-control form-control-sm"
+                     style="max-width:260px" value="{{ t.display_name }}" placeholder="{{ t.bank_name }}"
+                     aria-describedby="display-name-help-{{ t.plaid_id }}" data-field="Display name">
+              <button type="submit" class="btn btn-sm btn-outline-secondary">Save</button>
+            </form>
+            <div class="form-text" id="display-name-help-{{ t.plaid_id }}" data-field="display name help">
+              {%- if with_key == 1 %}Shown on the 1 transaction with this matching key{% else %}Shown on all {{ with_key }} transactions with this matching key{% endif -%}
+            </div>
           </td>
         </tr>
         {% else %}

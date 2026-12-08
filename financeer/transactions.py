@@ -9,7 +9,9 @@ from financeer.categorization import SuggestionChoice, suggestion_choice
 class TransactionRow:
     plaid_id: str
     date: str
-    name: str  # what the list shows: the merchant name, else Plaid's description
+    name: str  # what the list shows: the key's display name, else the merchant name, else Plaid's description
+    bank_name: str  # what the list would show without a display name
+    display_name: str  # the key's display name, "" when it has none
     amount_cents: int  # positive = money in, negative = money out
     pending: bool
     category: str | None
@@ -37,7 +39,7 @@ def transactions_in_month(conn: sqlite3.Connection, month: str, needs_category: 
     With `needs_category`, only posted transactions that have no category."""
     rows = conn.execute(
         """
-        SELECT t.*, c.name AS category_name,
+        SELECT t.*, c.name AS category_name, d.name AS display_name,
                (SELECT COUNT(*) FROM transactions o
                 WHERE o.matching_key = t.matching_key AND o.id != t.id) AS others_with_key,
                (t.category_set_individually = 0 AND EXISTS (
@@ -45,6 +47,7 @@ def transactions_in_month(conn: sqlite3.Connection, month: str, needs_category: 
                    WHERE s.matching_key = t.matching_key AND s.category_id = t.category_id)) AS from_saved
         FROM transactions t
         LEFT JOIN categories c ON c.id = t.category_id
+        LEFT JOIN display_names d ON d.matching_key = t.matching_key
         WHERE substr(t.date, 1, 7) = ?
           AND (? = 0 OR (t.category_id IS NULL AND t.pending = 0))
         ORDER BY t.date DESC, t.id DESC
@@ -55,7 +58,9 @@ def transactions_in_month(conn: sqlite3.Connection, month: str, needs_category: 
         TransactionRow(
             plaid_id=r["plaid_id"],
             date=r["date"],
-            name=r["merchant_name"] or r["name"],
+            name=r["display_name"] or r["merchant_name"] or r["name"],
+            bank_name=r["merchant_name"] or r["name"],
+            display_name=r["display_name"] or "",
             amount_cents=r["amount_cents"],
             pending=bool(r["pending"]),
             category=r["category_name"],
@@ -93,5 +98,11 @@ def _humanize(code: str) -> str:
 
 def display_name(conn: sqlite3.Connection, plaid_id: str) -> str:
     """The name the list shows for one transaction."""
-    r = conn.execute("SELECT merchant_name, name FROM transactions WHERE plaid_id = ?", (plaid_id,)).fetchone()
-    return r["merchant_name"] or r["name"]
+    r = conn.execute(
+        """
+        SELECT COALESCE(d.name, t.merchant_name, t.name) AS shown FROM transactions t
+        LEFT JOIN display_names d ON d.matching_key = t.matching_key WHERE t.plaid_id = ?
+        """,
+        (plaid_id,),
+    ).fetchone()
+    return r["shown"]
