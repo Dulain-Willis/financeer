@@ -2,7 +2,7 @@
 import pytest
 
 from tests.html import row, rows
-from tests.seed import categorize
+from tests.actions import set_category, set_note
 
 
 def refresh(client):
@@ -71,11 +71,12 @@ def test_pending_transaction_shows_greyed_and_marked_pending(client, fake_plaid)
     assert 'class="tx-row tx-pending" data-row="tx-p"' in html
 
 
-def test_posted_transaction_replaces_pending_and_keeps_its_category(client, fake_plaid, db_path):
+def test_posted_transaction_replaces_pending_and_keeps_its_category(client, fake_plaid):
     fake_plaid.add("tx-p", date="2026-12-12", amount="23.10", name="GROCER 0042",
                    merchant_name="Grocer", pending=True)
     refresh(client)
-    categorize(db_path, "tx-p", "Groceries", note="weekly shop")
+    set_category(client, "tx-p", "Groceries")  # a pending transaction can be categorized
+    set_note(client, "tx-p", "weekly shop")
 
     fake_plaid.post("tx-p", "tx-posted", date="2026-12-13", amount="24.60")
     refresh(client)
