@@ -1,0 +1,10 @@
+{# An empty-state card: shown when a page has nothing to list yet. #}
+{% macro empty_state(icon, heading, text) %}
+<div class="card empty-state">
+  <div class="card-body text-center py-5">
+    <i class="bi {{ icon }} fs-1 text-muted" aria-hidden="true"></i>
+    <h2 class="h5 mt-3">{{ heading }}</h2>
+    <p class="text-muted mb-0">{{ text }}</p>
+  </div>
+</div>
+{% endmacro %}
