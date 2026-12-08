@@ -5,28 +5,30 @@
   <h1 class="h4 m-0">Categories</h1>
   <span id="saved" class="text-success small" role="status"></span>
 </div>
-<ul class="nav nav-tabs mb-3" role="tablist">
-  <li class="nav-item" role="presentation"><button class="nav-link active" id="tab-categories" data-bs-toggle="tab"
-    data-bs-target="#pane-categories" type="button" role="tab" aria-controls="pane-categories" aria-selected="true">Categories</button></li>
-  <li class="nav-item" role="presentation"><button class="nav-link" id="tab-saved" data-bs-toggle="tab"
-    data-bs-target="#pane-saved" type="button" role="tab" aria-controls="pane-saved" aria-selected="false">Saved categorizations</button></li>
+{# Each tab is its own address; switching tabs loads it fresh. #}
+<ul class="nav nav-tabs mb-3">
+  {% for key, label in [("categories", "Categories"), ("groups", "Groups"), ("saved", "Saved categorizations")] %}
+  <li class="nav-item"><a class="nav-link{% if tab == key %} active{% endif %}" href="{{ tabs[key][0] }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}</a></li>
+  {% endfor %}
 </ul>
-<div class="tab-content">
-  <div class="tab-pane show active" id="pane-categories" role="tabpanel" aria-labelledby="tab-categories">
-    <div style="max-width:1000px">
-      {# Every change swaps in a fresh copy of this table. #}
-      <div id="categories-table">
-      {% include "_categories_table.html" %}
-      </div>
-    </div>
-  </div>
-  <div class="tab-pane" id="pane-saved" role="tabpanel" aria-labelledby="tab-saved">
-    <div style="max-width:1000px">
-      <div id="saved-categorizations">
-      {% include "_saved_categorizations.html" %}
-      </div>
-      <p class="text-muted small mt-2">Deleting a saved categorization removes only the saved categorization. Transactions keep their categories.</p>
-    </div>
+{# Every change swaps in a fresh copy of the tab's content. #}
+{% if tab == "categories" %}
+<div style="max-width:1000px">
+  <div id="categories-table">
+  {% include "_categories_table.html" %}
   </div>
 </div>
+{% elif tab == "groups" %}
+<div style="max-width:520px">
+  <div id="groups-list">
+  {% include "_groups_list.html" %}
+  </div>
+</div>
+{% elif tab == "saved" %}
+<div style="max-width:1000px">
+  <div id="saved-categorizations">
+  {% include "_saved_categorizations.html" %}
+  </div>
+</div>
+{% endif %}
 {% endblock %}

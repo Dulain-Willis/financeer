@@ -86,7 +86,7 @@ def test_saved_categorizations(live_server, page, screenshot, fake_plaid):
 
     # The Saved categorizations tab, and Delete (two clicks) keeps the categories.
     page.get_by_role("link", name="Categories").click()
-    page.get_by_role("tab", name="Saved categorizations").click()
+    page.get_by_role("link", name="Saved categorizations").click()
     saved_row = page.locator("tr[data-row^='saved-']")
     expect(saved_row).to_have_count(1)
     expect(saved_row.locator("td")).to_have_text(["Corner Cafe", "Corner Cafe", "Dining out", "6", "Delete"])

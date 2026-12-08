@@ -1,17 +1,26 @@
 {# Every cell saves on change. A name that is empty or taken is not saved, and the old one comes back. #}
-{% macro group_select(selected_id, disabled) %}
-<select name="group_id" class="form-select form-select-sm" aria-label="Category group" data-field="group"{% if disabled %} disabled{% endif %}>
-  <option value=""{% if selected_id is none %} selected{% endif %}>No group</option>
-  {% for g in groups %}<option value="{{ g.id }}"{% if g.id == selected_id %} selected{% endif %}>{{ g.name }}</option>{% endfor %}
-</select>
+{# The group dropdown. "+ New group" (static/app.js) swaps it for a name input: Enter or Add saves. #}
+{% macro group_cell(selected_id, disabled, add_button=true) %}
+<td>
+  <select name="group_id" class="form-select form-select-sm" aria-label="Category group" data-field="group"{% if disabled %} disabled{% endif %}>
+    <option value="__new">+ New group</option>
+    <option value=""{% if selected_id is none %} selected{% endif %}>No group</option>
+    {% for g in groups %}<option value="{{ g.id }}"{% if g.id == selected_id %} selected{% endif %}>{{ g.name }}</option>{% endfor %}
+  </select>
+  <div class="input-group input-group-sm new-group d-none">
+    <input name="new_group_name" class="form-control" placeholder="New group name" aria-label="New group">
+    {% if add_button %}<button type="button" class="btn btn-outline-primary new-group-add">Add</button>{% endif %}
+    <button type="button" class="btn btn-outline-secondary new-group-cancel" aria-label="Cancel new group">&times;</button>
+  </div>
+</td>
 {% endmacro %}
 <div class="card">
   <table class="table align-middle mb-0">
-    <thead><tr><th>Name</th><th>Type</th><th>Category group</th></tr></thead>
+    <thead><tr><th>Name</th><th>Type</th><th>Category group</th><th></th></tr></thead>
     <tbody>
       {% for c in categories %}
-      <tr data-row="category-{{ c.id }}" hx-post="/categories/{{ c.id }}" hx-trigger="change" hx-include="this"
-          hx-target="#categories-table">
+      <tr data-row="category-{{ c.id }}" hx-post="/categories/{{ c.id }}" hx-include="this" hx-target="#categories-table"
+          hx-trigger="change[target.name!='new_group_name' && target.value!='__new'], keyup[key=='Enter' && target.name=='new_group_name'], click[target.classList.contains('new-group-add')]">
         <td><input name="name" class="form-control form-control-sm plain-input" aria-label="Name" value="{{ c.name }}" data-field="name"></td>
         <td>
           <select name="type" class="form-select form-select-sm" aria-label="Type" data-field="type">
@@ -19,11 +28,22 @@
             <option value="income"{% if c.type == "income" %} selected{% endif %}>Income</option>
           </select>
         </td>
-        <td>{{ group_select(c.group_id, c.type == "income") }}</td>
+        {{ group_cell(c.group_id, c.type == "income") }}
+        <td class="text-end text-nowrap">
+          {% if c.id in in_use %}
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-field="action"
+                  title="Hide from dropdowns and future budgets. Past transactions keep it."
+                  hx-post="/categories/{{ c.id }}/archive" hx-target="#categories-table">Archive</button>
+          {% else %}
+          <button type="button" class="btn btn-sm btn-outline-danger" data-field="action" data-arm="Really delete?"
+                  title="No transactions use this category"
+                  hx-post="/categories/{{ c.id }}/delete" hx-trigger="confirmed" hx-target="#categories-table">Delete</button>
+          {% endif %}
+        </td>
       </tr>
       {% endfor %}
-      <tr class="table-light" hx-post="/categories" hx-trigger="click from:find button, keyup[key=='Enter'] from:find input"
-          hx-include="this" hx-target="#categories-table">
+      <tr class="table-light" hx-post="/categories" hx-include="this" hx-target="#categories-table"
+          hx-trigger="click[target.classList.contains('add-category')], keyup[key=='Enter' && target.tagName=='INPUT']">
         <td><input name="name" class="form-control form-control-sm" aria-label="New category name"
                    placeholder="New category name, press Enter"></td>
         <td>
@@ -33,9 +53,30 @@
             <option value="income">Income</option>
           </select>
         </td>
-        <td class="d-flex gap-2">{{ group_select(none, false) }}<button type="button" class="btn btn-sm btn-primary">Add</button></td>
+        {{ group_cell(none, false, add_button=false) }}
+        <td class="text-end"><button type="button" class="btn btn-sm btn-primary add-category">Add</button></td>
       </tr>
     </tbody>
   </table>
 </div>
 {% if error %}<div class="text-danger small mt-2" role="alert">{{ error }}</div>{% endif %}
+<p class="text-muted small mt-2 mb-1">Archived categories disappear from dropdowns and future budgets; past transactions and months keep them. A category with no transactions can be deleted instead.</p>
+<a href="#archived-list" class="small" data-bs-toggle="collapse" role="button" aria-controls="archived-list"
+   aria-expanded="{{ 'true' if show_archived else 'false' }}" data-row="archived" data-field="link">Archived ({{ archived|length }})</a>
+<div id="archived-list" class="collapse{% if show_archived %} show{% endif %}">
+  <div class="card mt-2" style="max-width:480px">
+    {% if archived %}
+    <ul class="list-group list-group-flush">
+      {% for c in archived %}
+      <li class="list-group-item d-flex justify-content-between align-items-center" data-row="archived-{{ c.id }}">
+        <span><span data-field="name">{{ c.name }}</span> <span class="text-muted small" data-field="type">{{ "Income" if c.type == "income" else "Spending" }}</span></span>
+        <button type="button" class="btn btn-sm btn-outline-primary" aria-label="Restore {{ c.name }}"
+                hx-post="/categories/{{ c.id }}/restore" hx-target="#categories-table">Restore</button>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="p-2 text-muted small">No archived categories.</div>
+    {% endif %}
+  </div>
+</div>
