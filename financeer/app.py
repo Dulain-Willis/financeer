@@ -119,8 +119,11 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         with suppress(asyncio.CancelledError):
             await task
 
+    # Behind a TLS-terminating proxy the app sees plain HTTP, so any absolute URL it built
+    # would start with http:// (mixed content). It only emits root-relative URLs; the
+    # router's trailing-slash redirect is absolute, so it is off.
     app = FastAPI(title="financeer", docs_url=None, redoc_url=None, openapi_url=None,
-                  lifespan=lifespan)
+                  lifespan=lifespan, redirect_slashes=False)
     app.state.db_path = db_path
     app.state.plaid = plaid
     app.state.env_token = env_token
