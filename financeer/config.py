@@ -18,6 +18,7 @@ class Config:
     plaid_secret: str
     plaid_access_token: str
     plaid_env: str
+    plaid_redirect_uri: str  # https://<host>/oauth-return, for OAuth banks; "" = none
     data_dir: Path
     host: str
     port: int
@@ -54,6 +55,7 @@ def load_config(environ=os.environ, dotenv_path: Path = DOTENV_PATH) -> Config:
         plaid_secret=environ.get("PLAID_SECRET", ""),
         plaid_access_token=environ.get("PLAID_ACCESS_TOKEN", ""),
         plaid_env=environ.get("PLAID_ENV", "production"),
+        plaid_redirect_uri=environ.get("PLAID_REDIRECT_URI", ""),
         data_dir=data_dir,
         host=environ.get("FINANCEER_HOST", "127.0.0.1"),
         port=int(environ.get("FINANCEER_PORT", "8000")),

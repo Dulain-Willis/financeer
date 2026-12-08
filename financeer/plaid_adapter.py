@@ -20,6 +20,9 @@ PLAID_HOSTS = {
     "sandbox": "https://sandbox.plaid.com",
 }
 
+# The bank login expired or consent was revoked: fix it with Plaid Link in update mode.
+LOGIN_REQUIRED = "ITEM_LOGIN_REQUIRED"
+
 # Plaid asks to restart the whole update when the data changed while paging.
 MUTATION_DURING_PAGINATION = "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION"
 
@@ -52,6 +55,14 @@ class PlaidTransaction:
     pending_plaid_id: str | None  # on a posted transaction: the pending one it replaces
 
 
+@dataclass(frozen=True)
+class PlaidItem:
+    """A bank connection as Plaid sees it (from /item/get)."""
+
+    institution_name: str | None
+    error_code: str | None  # e.g. ITEM_LOGIN_REQUIRED; None when healthy
+
+
 @dataclass
 class TransactionChanges:
     """Everything that changed since a cursor, all pages put together."""
@@ -63,7 +74,21 @@ class TransactionChanges:
 
 
 class PlaidAdapter(Protocol):
-    """What the app needs from Plaid."""
+    """What the app needs from Plaid. Methods raise PlaidError or httpx.HTTPError on failure."""
+
+    def create_link_token(self, access_token: str | None = None, redirect_uri: str | None = None) -> str:
+        """A token that opens Plaid Link in the browser.
+
+        Without `access_token` it starts a brand-new connection (uses a Plaid slot).
+        With one it opens update mode: the owner signs in again to that same
+        connection, which uses no new slot.
+        """
+
+    def exchange_public_token(self, public_token: str) -> str:
+        """Swap the public token Plaid Link gave the browser for a lasting access token."""
+
+    def get_item(self, access_token: str) -> PlaidItem:
+        """The connection's bank name and current error, if any."""
 
     def sync_transactions(self, access_token: str, cursor: str) -> TransactionChanges:
         """All transactions added, modified and removed since `cursor` ("" = all history).
@@ -125,6 +150,32 @@ class HttpPlaidAdapter:
             raise PlaidError(data.get("error_code"), data.get("error_type"),
                              data.get("error_message"), data.get("display_message"))
         return data
+
+    def create_link_token(self, access_token: str | None = None, redirect_uri: str | None = None) -> str:
+        body = {
+            "client_name": "financeer",
+            "language": "en",
+            "country_codes": ["US"],
+            "user": {"client_user_id": "owner"},
+        }
+        if access_token:
+            # Update mode: the same connection, so no products and no new slot.
+            body["access_token"] = access_token
+        else:
+            # A new connection: ask for as much history as Plaid allows (2 years).
+            body["products"] = ["transactions"]
+            body["transactions"] = {"days_requested": 730}
+        if redirect_uri:
+            body["redirect_uri"] = redirect_uri  # needed by OAuth banks such as Truist
+        return self._post("/link/token/create", body)["link_token"]
+
+    def exchange_public_token(self, public_token: str) -> str:
+        return self._post("/item/public_token/exchange", {"public_token": public_token})["access_token"]
+
+    def get_item(self, access_token: str) -> PlaidItem:
+        item = self._post("/item/get", {"access_token": access_token})["item"]
+        error = item.get("error") or {}
+        return PlaidItem(institution_name=item.get("institution_name"), error_code=error.get("error_code"))
 
     def sync_transactions(self, access_token: str, cursor: str) -> TransactionChanges:
         # Plaid's documented loop: page until has_more is false. If the data

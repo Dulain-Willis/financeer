@@ -29,6 +29,15 @@
     </div>
   </nav>
 
+  {% if connection.login_required %}
+  {# Plaid says the bank login expired. Reconnect uses update mode: no new Plaid slot. #}
+  <div id="reconnect-banner" class="alert alert-danger rounded-0 mb-0 px-4 d-flex align-items-center gap-3" role="alert">
+    <span class="flex-grow-1"><b>Reconnect your bank.</b> Your bank login has expired, so new transactions can't sync. Reconnecting does not use up a Plaid slot.
+      <span class="d-block small" data-connect-error></span></span>
+    <button type="button" class="btn btn-sm btn-danger" data-plaid-link="update">Reconnect</button>
+  </div>
+  {% endif %}
+
   <main class="container-fluid px-4 py-4">
     {% block content %}{% endblock %}
   </main>
@@ -42,5 +51,10 @@
   <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js"
           integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+" crossorigin="anonymous"></script>
   <script src="{{ url_for('static', path='app.js') }}"></script>
+  {% if connection.login_required or section == "settings" %}
+  {# Plaid Link must load from Plaid's own CDN, unversioned. #}
+  <script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+  <script src="{{ url_for('static', path='connect.js') }}"></script>
+  {% endif %}
 </body>
 </html>
