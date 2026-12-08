@@ -2,7 +2,7 @@
 // - the toast after a change (the server asks for it with an HX-Trigger header)
 // - the "Saved" flash on the Categories page
 // - the category dropdown on each transaction row, and "How should this apply?"
-// - two-click Delete buttons
+// - two-click Delete buttons and "+ New group" on the Categories page
 
 // htmx: a rejected change (422) still swaps in, so the page can show why.
 document.addEventListener("htmx:beforeSwap", function (event) {
@@ -256,7 +256,8 @@ function openPopover(button) {
       '<div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="new_type" id="new-type-income" value="income">' +
       '<label class="form-check-label small" for="new-type-income">Income</label></div></div>' +
       '<div class="mb-2 group-choice"><select class="form-select form-select-sm" name="new_group_id" aria-label="Category group">' +
-      '<option value="">No group</option>' + groups + "</select></div>" +
+      '<option value="__new">+ New group</option><option value="" selected>No group</option>' + groups + "</select>" +
+      '<input class="form-control form-control-sm mt-1 d-none" name="new_group_name" placeholder="New group name" aria-label="New group name"></div>' +
       '<div class="text-danger small mb-1 error" role="alert"></div>' +
       '<div class="d-flex gap-2 justify-content-end">' +
       '<button type="button" class="btn btn-sm btn-outline-secondary back">Back</button>' +
@@ -268,6 +269,13 @@ function openPopover(button) {
         popover.querySelector(".group-choice").classList.toggle("d-none", typeOf() === "income");
       });
     });
+    var groupSelect = popover.querySelector("[name=new_group_id]");
+    var groupNameInput = popover.querySelector("[name=new_group_name]");
+    groupSelect.addEventListener("change", function () {
+      groupNameInput.classList.toggle("d-none", groupSelect.value !== "__new");
+      if (groupSelect.value === "__new") groupNameInput.focus();
+    });
+    groupNameInput.addEventListener("keydown", function (event) { if (event.key === "Enter") add(); });
     popover.querySelector(".back").addEventListener("click", showList);
     popover.querySelector(".ok").addEventListener("click", add);
     nameInput.addEventListener("keydown", function (event) { if (event.key === "Enter") add(); });
@@ -279,7 +287,8 @@ function openPopover(button) {
       var error = await chooseCategory(transactionUrl, listQuery, {
         name: nameInput.value,
         type: typeOf(),
-        group_id: typeOf() === "income" ? "" : popover.querySelector("[name=new_group_id]").value,
+        group_id: typeOf() === "income" ? "" : groupSelect.value,
+        new_group_name: groupNameInput.value,
       });
       if (error && popover) popover.querySelector(".error").textContent = error;
       else closePopover();
@@ -312,4 +321,27 @@ document.addEventListener("click", function (event) {
     button.innerHTML = label;
     button.classList.replace("btn-danger", "btn-outline-danger");
   }, 3000);
+});
+
+// "+ New group" in a Categories table group dropdown: a name input takes the
+// dropdown's place. Enter or Add saves (see the row's hx-trigger); x goes back.
+document.addEventListener("change", function (event) {
+  var select = event.target;
+  if (select.name !== "group_id" || select.value !== "__new") return;
+  var newGroup = select.parentElement.querySelector(".new-group");
+  if (!newGroup) return;
+  select.classList.add("d-none");
+  newGroup.classList.remove("d-none");
+  newGroup.querySelector("input").focus();
+});
+document.addEventListener("click", function (event) {
+  var cancel = event.target.closest(".new-group-cancel");
+  if (!cancel) return;
+  var newGroup = cancel.closest(".new-group");
+  var select = newGroup.parentElement.querySelector("select[name=group_id]");
+  var original = Array.from(select.options).find(function (o) { return o.defaultSelected; });
+  select.value = original ? original.value : "";
+  newGroup.querySelector("input").value = "";
+  newGroup.classList.add("d-none");
+  select.classList.remove("d-none");
 });

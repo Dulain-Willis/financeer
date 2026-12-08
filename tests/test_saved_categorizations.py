@@ -37,7 +37,7 @@ def choose(client, plaid_id, name, scope):
 
 
 def saved_categorizations(client) -> list[dict]:
-    return [r for r in rows(client.get("/categories").text) if r["id"].startswith("saved-")]
+    return [r for r in rows(client.get("/categories/saved").text) if r["id"].startswith("saved-")]
 
 
 # Fake values shaped like the owner's real paycheck, Zelle and Venmo descriptions.
@@ -252,7 +252,7 @@ def test_the_tab_lists_display_name_key_category_and_match_count(client, fake_pl
 
 
 def test_the_tab_says_when_there_are_none(client):
-    assert "No saved categorizations." in client.get("/categories").text
+    assert "No saved categorizations." in client.get("/categories/saved").text
 
 
 def test_deleting_a_saved_categorization_keeps_assigned_categories(client, fake_plaid):

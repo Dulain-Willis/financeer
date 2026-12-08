@@ -1,0 +1,21 @@
+{# The Groups tab. A name saves on change; an empty or taken name is not saved, and the old one comes back. #}
+<div class="card">
+  <ul class="list-group list-group-flush">
+    {% for g in groups_with_counts %}
+    <li class="list-group-item d-flex gap-2 align-items-center" data-row="group-{{ g.id }}">
+      <input name="name" class="form-control form-control-sm plain-input" aria-label="Group name" value="{{ g.name }}"
+             data-field="name" hx-post="/groups/{{ g.id }}" hx-trigger="change" hx-target="#groups-list">
+      <span class="badge text-bg-light border" title="Categories in this group" data-field="categories">{{ g.category_count }}</span>
+      <button type="button" class="btn btn-sm btn-outline-danger" data-arm="Sure?"
+              hx-post="/groups/{{ g.id }}/remove" hx-trigger="confirmed" hx-target="#groups-list">Remove</button>
+    </li>
+    {% endfor %}
+    <li class="list-group-item">
+      <input name="name" class="form-control form-control-sm" aria-label="New group name"
+             placeholder="New group name, press Enter" hx-post="/groups" hx-trigger="keyup[key=='Enter']"
+             hx-target="#groups-list">
+    </li>
+  </ul>
+</div>
+{% if error %}<div class="text-danger small mt-2" role="alert">{{ error }}</div>{% endif %}
+<p class="text-muted small mt-2">Removing a Category group leaves its categories ungrouped. No category or transaction is deleted.</p>
