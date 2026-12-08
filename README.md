@@ -1,17 +1,77 @@
 # financeer
 
 Personal finance app: Plaid transactions, categories and a monthly budget.
+It is a small self-hosted web app for one person, meant to run in a container
+on a machine on your [Tailscale](https://tailscale.com/) tailnet.
 
-## Run it
+> **Warning: the app has no login.** Anyone who can reach it can see and change
+> your financial data. Your tailnet is the only access control. Never expose it
+> to the public internet: no port forwarding, no public reverse proxy, no
+> `tailscale funnel`.
 
-Needs [uv](https://docs.astral.sh/uv/). Put your Plaid keys in a `.env` file at
-the project root (copy `.env_example`), then:
+## Your own Plaid keys
 
-    uv run financeer
+Each copy of the app uses its owner's own Plaid account; there are no shared
+keys.
+
+1. Sign up at [dashboard.plaid.com](https://dashboard.plaid.com/) and copy your
+   client ID and secret from the Keys page.
+2. Copy `.env_example` to `.env` at the project root and fill in
+   `PLAID_CLIENT_ID` and `PLAID_SECRET`. Set `PLAID_ENV=sandbox` to try the app
+   with Plaid's test bank first.
+3. If you already have a Plaid access token for your bank, put it in
+   `PLAID_ACCESS_TOKEN`; that reuses the connection instead of making a new
+   one.
+
+`.env` is git-ignored and is never copied into the Docker image. Never commit
+it or paste its values anywhere.
+
+## Run it with Docker
+
+Needs Docker with the compose plugin. From the project root, after creating
+`.env` as above:
+
+    mkdir -p data
+    docker compose up -d --build
 
 Open http://127.0.0.1:8000. The app opens on the Budget page.
 
-The app has no login. Never expose it to the public internet.
+- The database and its backups live in `data/` on the host (mounted at
+  `/data` in the container), so they survive rebuilding or recreating the
+  container. Back up that folder to keep your data.
+- The port is published on `127.0.0.1` only. Set `FINANCEER_PORT` in `.env`
+  to use another host port.
+- The container runs as user and group 1000. If your user has another id
+  (`id -u`, `id -g`), set `FINANCEER_UID` and `FINANCEER_GID` in `.env` so the
+  files in `data/` belong to you.
+- After pulling new code, run `docker compose up -d --build` again.
+  `docker compose logs -f` shows the app's output; `docker compose down`
+  stops it (the data stays in `data/`).
+
+Nothing is published to an image registry; you build the image yourself.
+
+## HTTPS on your tailnet
+
+On the machine running the container, with Tailscale installed and logged in,
+and HTTPS certificates enabled for your tailnet (admin console, DNS page,
+"HTTPS Certificates"):
+
+    tailscale serve --bg 8000
+
+The app is then at `https://<machine-name>.<your-tailnet>.ts.net` from any
+device on your tailnet, and only from there. `tailscale serve status` shows
+the address; `tailscale serve reset` turns it off. Do not use
+`tailscale funnel`, which would put the app on the public internet.
+
+## Run it without Docker
+
+Needs [uv](https://docs.astral.sh/uv/). With `.env` filled in as above:
+
+    uv run financeer
+
+Open http://127.0.0.1:8000.
+
+## Settings
 
 Settings come from the environment; the `.env` file only fills in variables
 that are not already set:
@@ -21,8 +81,9 @@ that are not already set:
 | `PLAID_CLIENT_ID`, `PLAID_SECRET` | | Your Plaid keys |
 | `PLAID_ACCESS_TOKEN` | | An existing Plaid connection's token (optional) |
 | `PLAID_ENV` | `production` | `production` or `sandbox` |
-| `FINANCEER_DATA_DIR` | `data` | Folder for the SQLite database (git-ignored) |
-| `FINANCEER_HOST`, `FINANCEER_PORT` | `127.0.0.1`, `8000` | Where the app listens |
+| `FINANCEER_DATA_DIR` | `data` | Folder for the SQLite database (git-ignored). Always `/data` in Docker |
+| `FINANCEER_HOST`, `FINANCEER_PORT` | `127.0.0.1`, `8000` | Where the app listens. In Docker, `FINANCEER_PORT` is the host port |
+| `FINANCEER_UID`, `FINANCEER_GID` | `1000` | Docker only: the user the container runs as |
 
 ## Code layout
 
@@ -37,6 +98,7 @@ that are not already set:
     tests/
       conftest.py       fixtures: temp database, fake Plaid, HTTP client, live server, browser
       fakes.py          the fake Plaid adapter
+    Dockerfile, compose.yaml, .dockerignore   the container
 
 Bootstrap 5, Bootstrap Icons and HTMX load from a CDN. There is no frontend build step.
 Money is stored as whole cents in INTEGER columns, never as floating point.
@@ -60,3 +122,12 @@ use `live_server`, `page` and `screenshot`. Browser-check screenshots go to
 `screenshots/`, which is git-ignored.
 If Chromium fails to start for a missing system library, the test says so and
 names the one command to run (`sudo .venv/bin/playwright install-deps chromium`).
+
+The Docker tests build the image and run containers from a copy of the project
+with a fake `.env`. They are slow, so they only run when asked:
+
+    FINANCEER_DOCKER_TESTS=1 uv run pytest tests/test_docker.py
+
+## License
+
+MIT. See [LICENSE](LICENSE).
