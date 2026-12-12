@@ -51,6 +51,12 @@ templates = Jinja2Templates(directory=PACKAGE_DIR / "templates",
                             context_processors=[connection_context, notices_context])
 
 
+def back_to_referer(request: Request) -> str:
+    """The page a plain form post came from (same site only: just its path and query)."""
+    referer = urlparse(request.headers.get("Referer", ""))
+    return (referer.path or "/") + (f"?{referer.query}" if referer.query else "")
+
+
 class LinkTokenRequest(BaseModel):
     mode: str  # "new" (a new connection) or "update" (Reconnect)
     confirm_new_slot: bool = False
@@ -611,11 +617,50 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             except funds.NoticeChanged as error:
                 message, status = str(error), 422
         if not is_htmx(request):
-            referer = urlparse(request.headers.get("Referer", ""))
-            back = (referer.path or "/") + (f"?{referer.query}" if referer.query else "")
-            return RedirectResponse(back, status_code=303)
+            return RedirectResponse(back_to_referer(request), status_code=303)
         return templates.TemplateResponse(request, "_notices.html", {}, status_code=status, headers={
             "HX-Trigger": json.dumps({"showToast": {"message": message}})})
+
+    # A banner's dialog (NoticeAnswer.dialog_url = /notices/{kind}/{key}), loaded into base.html's
+    # #notice-dialog, and its form. Each kind with a dialog: (its data from funds, its fragment).
+    notice_dialogs = {funds.SHORT: (funds.short_split, "_short_dialog.html")}
+
+    def notice_dialog_page(request: Request, conn, kind: str, key: str, error: str = "",
+                           typed: dict | None = None) -> Response:
+        if kind not in notice_dialogs:
+            raise NotFound(kind)
+        build, fragment = notice_dialogs[kind]
+        return templates.TemplateResponse(request, fragment, {
+            "key": key, "dialog": build(conn, key, typed), "error": error}, status_code=422 if error else 200)
+
+    def reload_with_toast(message: str, status: int = 200) -> Response:
+        """A dialog's answer changed money: the page reloads, then shows the toast (static/app.js)."""
+        return Response(status_code=status, headers={
+            "HX-Reswap": "none", "HX-Trigger": json.dumps({"reloadWithToast": {"message": message}})})
+
+    @app.get("/notices/{kind}/{key}", response_class=HTMLResponse)
+    def notice_dialog(request: Request, kind: str, key: str):
+        with closing(db.connect(db_path)) as conn:
+            try:
+                return notice_dialog_page(request, conn, kind, key)
+            except funds.NoticeChanged as error:  # answered meanwhile (in another tab)
+                return reload_with_toast(str(error), 422)
+
+    @app.post("/notices/{kind}/{key}")
+    async def answer_notice_dialog(request: Request, kind: str, key: str):
+        """A banner's dialog posts `answer` and its other fields. A refused answer
+        shows the dialog again, saying why; otherwise the page reloads with a toast."""
+        fields = {name: value for name, value in (await request.form()).items() if isinstance(value, str)}
+        with closing(db.connect(db_path)) as conn:
+            try:
+                message = funds.answer_notice(conn, kind, key, fields.get("answer", ""), clock(), fields)
+            except funds.NoticeChanged as error:
+                return reload_with_toast(str(error), 422)
+            except funds.FundError as error:
+                return notice_dialog_page(request, conn, kind, key, str(error), fields)
+        if not is_htmx(request):
+            return RedirectResponse(back_to_referer(request), status_code=303)
+        return reload_with_toast(message)
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request, synced: int | None = None):
