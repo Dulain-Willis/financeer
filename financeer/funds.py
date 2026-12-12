@@ -16,9 +16,9 @@ Its interface, as the spec grows it:
   every Fund it touches: below $0 or past its target, and by how much),
   `Overspend` and `confirm_overspends` (#27), `check_past_target` and
   `answer_past_target` (#29);
+- notices: `notices` (the open banners) and `answer_notice`;
 - commands: `create`, `contribute`, `withdraw`, `undo`, `change_settings`
-  (with `target_preview` for its warning); later archive, restore, delete
-  and answer a notice. Each validates what the owner
+  (with `target_preview` for its warning); later archive, restore and delete. Each validates what the owner
   typed and raises FundError, whose message is shown to the owner.
 
 The Current fund balance is never stored. It is derived by `_walk`, which
@@ -28,7 +28,7 @@ table) and, from ticket #26, the transactions in the Fund. See "The walk" below.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 
@@ -529,11 +529,11 @@ def confirm_overspends(conn: sqlite3.Connection, confirmed: Preview, now: dateti
 
 @dataclass(frozen=True)
 class _Overspend:
-    """A transaction the walk found taking its Fund below $0 (for #28's notice)."""
+    """A transaction the walk found taking its Fund below $0 (for the "overspent without you" notice)."""
     plaid_id: str
     fund_id: int
     cents: int  # how much of it came out of Available
-    confirmed_cents: int  # the most the owner confirmed in a popup for it (0: never)
+    confirmed_cents: int  # the most the owner confirmed (popup) or acknowledged (banner) for it (0: never)
 
     @property
     def confirmed(self) -> bool:
@@ -543,7 +543,7 @@ class _Overspend:
 def _overspends(conn: sqlite3.Connection) -> list[_Overspend]:
     """Every overspend in the history now, each with what the owner confirmed
     for it. A confirmation made while the transaction was pending still counts
-    after it posts. #28 derives "overspent without you" from the unconfirmed ones."""
+    after it posts. The "overspent without you" notice comes from the unconfirmed ones."""
     found = []
     for fund_id, state in _walk(conn).items():
         for row_id, cents in state.overflows.items():
@@ -555,6 +555,109 @@ def _overspends(conn: sqlite3.Connection) -> list[_Overspend]:
                 (fund_id, tx["plaid_id"], tx["pending_plaid_id"] or tx["plaid_id"])).fetchone()[0]
             found.append(_Overspend(tx["plaid_id"], fund_id, cents, confirmed))
     return found
+
+
+# ---- notices ------------------------------------------------------------------------
+#
+# Anything that needs the owner's decision while they weren't there shows as a
+# banner under the navbar on every page (the base template), until answered.
+# Notices are derived on each request from what the app already knows; only the
+# owner's answers are stored. Each kind of notice is a `_NoticeKind` in
+# `_NOTICE_KINDS` (banner order): `find` derives its open notices, `answer`
+# records the owner's answer (inside a database transaction) and returns the
+# toast's message. A notice's `key` names exactly what the owner saw (here: the
+# Fund and the amount), so an answer to a notice that changed meanwhile is
+# refused rather than applied to something the owner never saw.
+
+
+@dataclass(frozen=True)
+class NoticeAnswer:
+    """One button on a banner."""
+    value: str  # what the button posts as `answer`
+    label: str
+    style: str  # Bootstrap button classes, like "btn-warning"
+
+
+@dataclass(frozen=True)
+class Notice:
+    """One open notice, shown as a banner."""
+    kind: str  # a key of _NOTICE_KINDS
+    key: str  # which one, and exactly what it says (see above)
+    tone: str  # the banner's Bootstrap colour: "warning", "danger", "info"
+    icon: str  # a Bootstrap icon, like "bi-exclamation-triangle"
+    title: str  # the bold first sentence
+    detail: str
+    answers: tuple[NoticeAnswer, ...]
+
+    @property
+    def id(self) -> str:
+        return f"{self.kind}-{self.key}"
+
+
+class NoticeChanged(FundError):
+    """The owner answered a notice that has changed or gone since they saw it."""
+
+
+@dataclass(frozen=True)
+class _NoticeKind:
+    find: Callable[[sqlite3.Connection], list[Notice]]
+    answer: Callable[[sqlite3.Connection, Notice, str, datetime], str]
+
+
+def notices(conn: sqlite3.Connection) -> list[Notice]:
+    """Every open notice, in banner order."""
+    return [notice for kind in _NOTICE_KINDS.values() for notice in kind.find(conn)]
+
+
+def answer_notice(conn: sqlite3.Connection, kind: str, key: str, answer: str, now: datetime) -> str:
+    """The owner clicked `answer` on the banner (`kind`, `key`). Returns the
+    toast's message. Raises NoticeChanged, changing nothing, when that notice is
+    no longer open as the owner saw it, or does not offer that answer."""
+    with db.transaction(conn):
+        found = _NOTICE_KINDS.get(kind)
+        notice = next((n for n in found.find(conn) if n.key == key), None) if found else None
+        if notice is None or answer not in {a.value for a in notice.answers}:
+            raise NoticeChanged("That notice changed since you saw it. Here it is as it is now.")
+        return found.answer(conn, notice, answer, now)
+
+
+# "Overspent without you": a transaction took a Fund below $0, and the owner
+# didn't confirm it in the overspend popup (a saved categorization during sync,
+# the bank changing an amount, an Undo). One banner per Fund, for the money
+# that came out of Available beyond what the owner confirmed. Acknowledging it
+# records a confirmation for each such overspend, exactly as the popup does.
+OVERSPENT = "overspent"
+ACKNOWLEDGE = "acknowledge"
+
+
+def _overspent_notices(conn: sqlite3.Connection) -> list[Notice]:
+    extra = {}
+    for overspend in _overspends(conn):
+        if not overspend.confirmed:
+            extra[overspend.fund_id] = extra.get(overspend.fund_id, 0) + overspend.cents - overspend.confirmed_cents
+    names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM categories WHERE type = ?", (FUND,))}
+    return [Notice(OVERSPENT, f"{fund_id}-{cents}", "warning", "bi-exclamation-triangle",
+                   f"{names[fund_id]} was overspent by {money.unsigned(cents)}.",
+                   f"A charge put into {names[fund_id]} while you weren't here was more than it had, "
+                   f"so {money.unsigned(cents)} came out of Available.",
+                   (NoticeAnswer(ACKNOWLEDGE, "OK, got it", "btn-warning"),))
+            for fund_id, cents in sorted(extra.items())]
+
+
+def _acknowledge_overspent(conn: sqlite3.Connection, notice: Notice, answer: str, now: datetime) -> str:
+    fund_id, cents = (int(part) for part in notice.key.split("-"))
+    conn.executemany("INSERT INTO overspend_confirmations (plaid_id, fund_id, cents, at) VALUES (?, ?, ?, ?)",
+                     [(o.plaid_id, fund_id, o.cents, now.isoformat(timespec="microseconds"))
+                      for o in _overspends(conn) if o.fund_id == fund_id and not o.confirmed])
+    name = conn.execute("SELECT name FROM categories WHERE id = ?", (fund_id,)).fetchone()["name"]
+    return f"Noted: {money.unsigned(cents)} came out of Available for {name}."
+
+
+# Banner order. #33 (short on the 1st), #31 (Available is negative) and #30
+# (over target without you) add their kinds here.
+_NOTICE_KINDS: dict[str, _NoticeKind] = {
+    OVERSPENT: _NoticeKind(_overspent_notices, _acknowledge_overspent),
+}
 
 
 # ---- monthly fund contributions ----------------------------------------------------
