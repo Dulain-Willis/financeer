@@ -31,6 +31,11 @@ def balance(client, name: str) -> str:
                 if r["id"].startswith("fund-") and r["name"] == name)
 
 
+def target(client, name: str) -> str:
+    return next(r["target"] for r in rows(client.get("/funds").text)
+                if r["id"].startswith("fund-") and r["name"] == name)
+
+
 def summary(client) -> str:
     return row(client.get("/funds").text, "funds-summary")["summary"]
 
@@ -132,17 +137,109 @@ def test_an_amount_that_is_not_one_is_refused(client, fake_plaid):
     assert balance(client, "Car") == "$0.00"
 
 
-def test_a_contribution_past_the_target_is_refused_for_now(client, fake_plaid):
-    # #24 replaces this with "Add only up to the target" / "Raise the target".
+def test_a_contribution_past_the_target_asks_first_instead_of_contributing(client, fake_plaid):
     checking(client, fake_plaid, "5000.00")
     car = new_fund(client, "Car", "1000")
     contribute(client, car, "900")
 
     response = contribute(client, car, "150")
 
-    assert response.status_code == 422
-    assert "only $100.00 more fits" in response.text
+    assert response.status_code == 200 and "HX-Trigger" not in response.headers
+    question = row(response.text, "past-target")
+    assert question["title"] == "That would go past Car’s target"
+    assert question["detail"] == "Car has $900.00 and its target is $1,000.00. Adding $150.00 would make it $1,050.00."
+    assert question["fit"] == "Add only $100.00 (up to target)"
+    assert question["raise"] == "Raise target to $1,050.00"
     assert balance(client, "Car") == "$900.00"
+    assert target(client, "Car") == "$1,000.00"
+
+
+def answer(client, fund: int, amount: str, choice: str):
+    """The owner's answer to the over-target question."""
+    return client.post(f"/funds/{fund}/contribute", data={"amount": amount, "past_target": choice}, headers=HX)
+
+
+def test_add_only_up_to_the_target_adds_just_what_fits(client, fake_plaid):
+    checking(client, fake_plaid, "5000.00")
+    car = new_fund(client, "Car", "1000")
+    contribute(client, car, "900")
+
+    response = answer(client, car, "150", "fit")
+
+    assert response.status_code == 200
+    assert toast(response)["message"] == "Contributed $100.00 to Car."
+    assert balance(client, "Car") == "$1,000.00"
+    assert target(client, "Car") == "$1,000.00"
+    assert cards(client)["available"] == "$4,000.00"
+
+
+def test_raise_target_raises_the_target_and_adds_the_full_amount(client, fake_plaid):
+    checking(client, fake_plaid, "5000.00")
+    car = new_fund(client, "Car", "1000")
+    contribute(client, car, "900")
+
+    response = answer(client, car, "150", "raise")
+
+    assert response.status_code == 200
+    assert toast(response)["message"] == "Contributed $150.00 to Car. Its target is now $1,050.00."
+    assert balance(client, "Car") == "$1,050.00"
+    assert target(client, "Car") == "$1,050.00"
+    assert cards(client)["available"] == "$3,950.00"
+
+
+def test_a_full_fund_can_only_raise_its_target(client, fake_plaid):
+    checking(client, fake_plaid, "5000.00")
+    car = new_fund(client, "Car", "1000", start="1000")
+
+    question = row(contribute(client, car, "50").text, "past-target")
+    still_full = answer(client, car, "50", "fit")
+
+    assert "fit" not in question and question["raise"] == "Raise target to $1,050.00"
+    assert "past-target" in [r["id"] for r in rows(still_full.text)]
+    assert balance(client, "Car") == "$1,000.00"
+
+
+def test_the_raised_target_holds_for_later_contributions(client, fake_plaid):
+    checking(client, fake_plaid, "5000.00")
+    car = new_fund(client, "Car", "1000")
+    answer(client, car, "1200", "raise")
+    withdraw(client, car, "200")
+
+    response = contribute(client, car, "200")
+
+    assert toast(response)["message"] == "Contributed $200.00 to Car."
+    assert balance(client, "Car") == "$1,200.00"
+
+
+def test_cancel_changes_nothing(client, fake_plaid):
+    # Cancel only closes the question; nothing was recorded when it was asked.
+    checking(client, fake_plaid, "5000.00")
+    car = new_fund(client, "Car", "1000")
+    contribute(client, car, "900")
+
+    contribute(client, car, "150")
+
+    assert (balance(client, "Car"), target(client, "Car")) == ("$900.00", "$1,000.00")
+    assert cards(client)["available"] == "$4,100.00"
+
+
+def test_more_than_available_is_refused_before_asking_about_the_target(client, fake_plaid):
+    checking(client, fake_plaid, "1000.00")
+    car = new_fund(client, "Car", "500")
+
+    for response in (contribute(client, car, "1500"), answer(client, car, "1500", "raise")):
+        assert response.status_code == 422 and "Only $1,000.00 is available." in response.text
+    assert (balance(client, "Car"), target(client, "Car")) == ("$0.00", "$500.00")
+
+
+def test_a_plain_post_past_the_target_shows_the_page_with_the_question_open(client, fake_plaid):
+    checking(client, fake_plaid, "5000.00")
+    car = new_fund(client, "Car", "1000")
+
+    response = client.post(f"/funds/{car}/contribute", data={"amount": "1500"})
+
+    assert response.status_code == 200 and "data-open" in response.text
+    assert row(response.text, "past-target")["raise"] == "Raise target to $1,500.00"
 
 
 def test_a_refused_plain_post_shows_the_page_with_the_dialog_open(client, fake_plaid):
@@ -288,3 +385,15 @@ def test_balances_come_from_the_history_so_a_new_balance_from_the_bank_only_move
                                clock=lambda: NOW)) as restarted:
         assert balance(restarted, "Car") == "$300.00"
         assert (cards(restarted)["in-funds"], cards(restarted)["available"]) == ("$300.00", "$1,200.00")
+
+
+def test_undo_after_raising_the_target_also_puts_the_target_back(client, fake_plaid):
+    checking(client, fake_plaid, "5000.00")
+    car = new_fund(client, "Car", "1000")
+    contribute(client, car, "900")
+    raised = answer(client, car, "150", "raise")
+
+    client.post(toast(raised)["undo"], headers=HX)
+
+    assert (balance(client, "Car"), target(client, "Car")) == ("$900.00", "$1,000.00")
+    assert cards(client)["available"] == "$4,100.00"

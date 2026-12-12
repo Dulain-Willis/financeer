@@ -1,0 +1,22 @@
+{# The over-target question (in #fund-dialog): a Fund contribution would take the Fund past its target. #}
+{% set q = dialog.question %}
+<form id="fund-move-form" data-row="past-target" method="post" action="/funds/{{ q.fund.id }}/contribute"
+      hx-post="/funds/{{ q.fund.id }}/contribute" hx-target="this" hx-swap="outerHTML">
+  <input type="hidden" name="amount" value="{{ dialog.typed.amount }}">
+  <div class="modal-header"><h5 class="modal-title" id="fund-dialog-title" data-field="title">
+  That would go past {{ q.fund.name }}&rsquo;s target</h5>
+  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+  <div class="modal-body">
+    <p data-field="detail">{{ q }}</p>
+    <div class="d-grid gap-2">
+      {% if q.fit_cents %}<button type="submit" class="btn btn-outline-primary" name="past_target" value="fit"
+        data-field="fit">Add only {{ q.fit_cents | dollars }} (up to target)</button>{% endif %}
+      <button type="submit" class="btn btn-primary" name="past_target" value="raise"
+        data-field="raise">Raise target to {{ q.raised_target_cents | dollars }}</button>
+    </div>
+    <div class="text-danger small mt-2" role="alert" data-field="error">{{ dialog.error or '' }}</div>
+  </div>
+  <div class="modal-footer">
+    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+  </div>
+</form>
