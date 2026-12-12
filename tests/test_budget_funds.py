@@ -137,3 +137,61 @@ def test_only_funds_that_existed_by_the_months_end_are_shown(client, fake_plaid,
 
 def test_with_no_funds_there_is_no_funds_section(client):
     assert "budget-funds" not in [r["id"] for r in rows(client.get("/").text)]
+
+
+# ---- archived Funds (#35 with #36) ----------------------------------------------------
+
+def test_an_archived_fund_shows_in_the_month_it_was_archived(client, clock):
+    from tests.test_fund_archive import archive
+    car = new_fund(client, "Car", "1000")
+    contribute(client, car, "400")
+    clock.now = datetime(2026, 11, 5, 10, 0)
+    archive(client, car)
+    clock.now = datetime(2026, 12, 15, 9, 30)
+
+    november = section_row(client, "2026-11", "Car")
+
+    assert (november["start"], november["added"], november["spent"], november["end"]) == (
+        "$400.00", "−$400.00", "—", "$0.00")
+    assert "(archived)" in client.get("/?month=2026-11").text
+
+
+def test_an_archived_fund_is_hidden_in_later_months_without_activity(client, clock):
+    from tests.test_fund_archive import archive
+    car = new_fund(client, "Car", "1000")
+    contribute(client, car, "400")
+    clock.now = datetime(2026, 11, 5, 10, 0)
+    archive(client, car)
+    clock.now = datetime(2026, 12, 15, 9, 30)
+
+    assert funds_section(client, "2026-12") == []
+
+
+def test_a_late_charge_in_an_archived_fund_is_not_fund_spending(client, fake_plaid, clock):
+    """It came out of Available, not the Fund: the Fund had no activity that month."""
+    from tests.test_fund_archive import archive
+    car = new_fund(client, "Car", "1000")
+    contribute(client, car, "400")
+    fake_plaid.add("late", date="2026-12-10", amount="90", name="TIRE SHOP")  # counts after the archive
+    client.post("/sync")
+    set_category(client, "late", "Car")
+    clock.now = datetime(2026, 11, 5, 10, 0)
+    archive(client, car)
+    clock.now = datetime(2026, 12, 15, 9, 30)
+
+    assert funds_section(client, "2026-12") == []
+
+
+def test_a_month_before_the_archive_shows_the_fund_as_it_was(client, clock):
+    """In November Car still held its money (with no activity), so it shows there, not marked archived."""
+    from tests.test_fund_archive import archive
+    car = new_fund(client, "Car", "1000")
+    contribute(client, car, "400")
+    clock.now = datetime(2026, 12, 15, 9, 30)
+    archive(client, car)
+
+    november = section_row(client, "2026-11", "Car")
+
+    assert (november["start"], november["added"], november["spent"], november["end"]) == (
+        "$400.00", "—", "—", "$400.00")
+    assert "(archived)" not in client.get("/?month=2026-11").text
