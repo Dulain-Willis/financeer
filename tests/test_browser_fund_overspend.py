@@ -44,11 +44,11 @@ def test_overspending_a_fund(live_server, page, screenshot, fake_plaid):
 
     page.goto(live_server + "/transactions")
     pick(page, "repair", "Car")
-    popup = page.locator("#fund-question-modal")
+    popup = page.locator("#dialog")
     expect(popup.locator(".modal-title")).to_have_text("Car only has $500.00")
     expect(popup).to_contain_text("$500.00 comes out of Car, which drops to $0, and the other $300.00 "
                                   "comes out of Available.")
-    expect(popup).to_contain_text("Available goes from $3,300.00 to $3,800.00.")
+    expect(popup).to_contain_text("Available goes from $4,100.00 to $3,800.00.")
     shown(page, popup)
     keep(screenshot("overspend-popup"))
 

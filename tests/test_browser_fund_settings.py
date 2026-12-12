@@ -30,7 +30,7 @@ def test_changing_a_funds_settings(live_server, page, screenshot, fake_plaid):
     page.request.post(live_server + "/funds", form={"name": "Car", "target": "1000", "monthly": "100", "start": "600"})
     page.request.post(live_server + "/funds", form={"name": "Christmas", "target": "500"})
     page.goto(live_server + "/funds")
-    dialog = page.locator("#fund-dialog")
+    dialog = page.locator("#dialog")
 
     # Settings sits in each Fund's menu.
     menu_item = open_settings(page, "Car")
@@ -70,5 +70,5 @@ def test_changing_a_funds_settings(live_server, page, screenshot, fake_plaid):
     dialog.get_by_label("Name").fill("car repairs")
     dialog.get_by_role("button", name="Save").click()
     expect(dialog.locator("[data-field=error]")).to_contain_text("already exists")
-    expect(page.locator("#fund-dialog.show")).to_be_visible()
+    expect(page.locator("#dialog.show")).to_be_visible()
     keep(screenshot("refused"))

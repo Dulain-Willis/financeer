@@ -34,7 +34,7 @@ def test_reading_a_funds_history(live_server, page, screenshot, fake_plaid):
     keep(screenshot("menu"))
     history.click()
 
-    dialog = page.locator("#fund-dialog")
+    dialog = page.locator("#dialog")
     expect(dialog.get_by_role("heading")).to_have_text("Car history")
     lines = dialog.locator(".fund-history li")
     # Newest first (all today, so in the order they counted).

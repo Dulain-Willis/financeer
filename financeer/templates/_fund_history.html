@@ -1,7 +1,7 @@
-{# A Fund's History dialog (loaded into #fund-dialog): read-only, newest first. #}
+{# A Fund's History dialog (loaded into base.html's #dialog): read-only, newest first. #}
+{% from "_dialog.html" import header, footer %}
 <div data-row="fund-history">
-  <div class="modal-header"><h5 class="modal-title" id="fund-dialog-title" data-field="title">{{ fund.name }} history</h5>
-    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+  {{ header(fund.name ~ " history") }}
   <div class="modal-body">
     {% if lines %}
     <ul class="list-unstyled fund-history mb-0">
@@ -20,5 +20,5 @@
     {% endif %}
     <div class="small text-muted mt-2" data-field="hint">Shows the last {{ months }} months. Read-only: to change your mind, Withdraw or Contribute.</div>
   </div>
-  <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Close</button></div>
+  {{ footer("Close") }}
 </div>

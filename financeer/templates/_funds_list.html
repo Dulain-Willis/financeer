@@ -13,18 +13,18 @@
 {%- endmacro %}
 {% macro actions(f) -%}
 <button type="button" class="btn btn-outline-primary btn-sm" data-action="contribute"
-        hx-get="/funds/{{ f.id }}/contribute" hx-target="#fund-dialog .modal-content">Contribute</button>
+        hx-get="/funds/{{ f.id }}/contribute" hx-target="#dialog .modal-content">Contribute</button>
 <button type="button" class="btn btn-outline-secondary btn-sm" data-action="withdraw"
-        hx-get="/funds/{{ f.id }}/withdraw" hx-target="#fund-dialog .modal-content"
+        hx-get="/funds/{{ f.id }}/withdraw" hx-target="#dialog .modal-content"
         {%- if not f.balance_cents %} disabled{% endif %}>Withdraw</button>
 <div class="dropdown d-inline-block">
   <button type="button" class="btn btn-link btn-sm text-dark" data-bs-toggle="dropdown" aria-expanded="false"
           aria-label="More for {{ f.name }}" data-action="menu"><i class="bi bi-three-dots" aria-hidden="true"></i></button>
   <ul class="dropdown-menu dropdown-menu-end">
     <li><button type="button" class="dropdown-item" data-action="history"
-                hx-get="/funds/{{ f.id }}/history" hx-target="#fund-dialog .modal-content">History</button></li>
+                hx-get="/funds/{{ f.id }}/history" hx-target="#dialog .modal-content">History</button></li>
     <li><button type="button" class="dropdown-item" data-action="settings"
-                hx-get="/funds/{{ f.id }}/settings" hx-target="#fund-dialog .modal-content">Settings</button></li>
+                hx-get="/funds/{{ f.id }}/settings" hx-target="#dialog .modal-content">Settings</button></li>
   </ul>
 </div>
 {%- endmacro %}
@@ -39,7 +39,7 @@
   {{- funds | sum(attribute="balance_cents") | dollars }} set aside in {{ funds | length }} fund{{ "" if funds | length == 1 else "s" }}
   {%- if balances %} &middot; <span class="{{ 'text-danger' if balances.available_cents < 0 }}">{{ balances.available_cents | dollars }} Available</span>{% endif -%}
 </span></p>
-{% if funds_layout == "cards" %}
+{% if funds_layout() == "cards" %}
 <div class="row g-3" data-layout="funds-list-cards">
   {% for f in funds %}
   <div class="col-md-6 col-xl-3">

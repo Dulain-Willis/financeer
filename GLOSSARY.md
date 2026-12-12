@@ -75,4 +75,16 @@ _Avoid_: Auto-save, recurring transfer
 
 **Fund withdrawal**:
 Money the owner takes by hand out of a Fund, back into Available. Never more than the current fund balance.
-_Avoid_: Move, transfer, cover
+_Avoid_: Move, transfer; "cover" only as part of **Cover from a fund**
+
+**Cover from a fund**:
+One or more Fund withdrawals, made together, to bring Available back up to $0 after it went below $0. The name of the action, not a separate kind of money movement.
+_Avoid_: Bail out, top up
+
+**Archived fund**:
+A Fund the owner is done with: its balance went back to Available and it stays at $0, hidden from the picker and the Funds list, while its history is kept. It can be restored at $0.
+_Avoid_: Deleted fund, closed fund
+
+**Notice**:
+Something that needs the owner's decision about Funds while they weren't there, such as Available below $0 or being short on the 1st. Shown as a banner under the navbar on every page until answered.
+_Avoid_: Alert, warning, notification

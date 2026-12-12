@@ -43,15 +43,19 @@ def notices_context(request: Request) -> dict:
     (_notices.html). Worked out only when a template asks, so fragments don't pay."""
     def open_notices() -> list[funds.Notice]:
         with closing(db.connect(request.app.state.db_path)) as conn:
+            funds.watch_available(conn)  # Available seen at or above $0 ends a "Leave it"
             return funds.notices(conn)
     return {"open_notices": open_notices}
 
 
 def layout_context(request: Request) -> dict:
-    """Every page and fragment gets the Funds layout setting ("table" or "cards"),
-    so the Funds page, its swapped-in list and the Budget page pick the same one."""
-    with closing(db.connect(request.app.state.db_path)) as conn:
-        return {"funds_layout": app_settings.funds_layout(conn)}
+    """Every page and fragment can ask for the Funds layout setting (`funds_layout()`:
+    "table" or "cards"), so the Funds page, its swapped-in list and the Budget page
+    pick the same one. Read only when a template asks, so other renders don't pay."""
+    def funds_layout() -> str:
+        with closing(db.connect(request.app.state.db_path)) as conn:
+            return app_settings.funds_layout(conn)
+    return {"funds_layout": funds_layout}
 
 
 templates = Jinja2Templates(directory=PACKAGE_DIR / "templates",
@@ -112,7 +116,8 @@ def sync_time(iso_time: str) -> str:
     return f"{moment:%b} {moment.day}, {moment.hour % 12 or 12}:{moment:%M %p}"
 
 
-templates.env.filters.update(money=money.signed, dollars=money.unsigned, short_date=short_date, sync_time=sync_time)
+templates.env.filters.update(money=money.signed, dollars=money.unsigned, input_dollars=money.for_input,
+                             short_date=short_date, sync_time=sync_time)
 
 
 def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
@@ -451,6 +456,8 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         page with that dialog open, for a plain form post).
 
         A contribution past its Fund target answers the over-target question the same way, with 200.
+        A change that worked passes `toast`: HTMX gets the list and that toast, a plain form post
+        goes back to the page.
 
         `dialog` is {"kind": "new" | "contribute" | "withdraw" | "settings", "error", "typed", "fund", "question"}."""
         dialog = dialog or {}
@@ -463,9 +470,11 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             if not is_htmx(request):
                 return templates.TemplateResponse(request, "funds.html", context, status_code=status)
             fragment = {"new": "_new_fund_form.html", "settings": "_fund_settings_form.html"}.get(
-                dialog["kind"], "_fund_move_form.html")
+                dialog["kind"], "_fund_entry_form.html")
             return templates.TemplateResponse(request, fragment, context, status_code=status)
         if toast:
+            if not is_htmx(request):
+                return RedirectResponse("/funds", status_code=303)
             # A dialog's form posted: the new list goes in its place on the page.
             return templates.TemplateResponse(request, "_funds_list.html", context, headers={
                 "HX-Retarget": "#funds-list", "HX-Reswap": "innerHTML",
@@ -487,12 +496,10 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             except CategoryError as error:  # a FundError, or the name is taken
                 return funds_page(request, conn, {"kind": "new", "error": str(error), "typed": {
                     "name": name, "target": target, "monthly": monthly, "start": start}})
-            if not is_htmx(request):
-                return RedirectResponse("/funds", status_code=303)
             return funds_page(request, conn, toast={"message": f"Created {' '.join(name.split())}."})
 
     # "Cover from a fund" (the "Available is negative" banner's dialog_url, and the Budget page's
-    # Available card): its dialog, loaded into base.html's #notice-dialog, the hint under its
+    # Available card): its dialog, loaded into base.html's #dialog, the hint under its
     # amounts, and its form. Not a notice answer: it stays offered after "Leave it".
     # Before /funds/{id}/{kind}, which would match /funds/cover/hint too.
     def typed_amounts(form) -> dict[int, str]:
@@ -532,7 +539,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             return RedirectResponse("/", status_code=303)
         return reload_with_toast(message)
 
-    # Settings (in each Fund's menu): its dialog, loaded into #fund-dialog, and its form.
+    # Settings (in each Fund's menu): its dialog, loaded into base.html's #dialog, and its form.
     # Before the Contribute/Withdraw routes, whose /funds/{id}/{kind} would match it too.
     @app.get("/funds/{fund_id}/settings", response_class=HTMLResponse)
     def fund_settings_dialog(request: Request, fund_id: int):
@@ -558,8 +565,6 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                     "kind": "settings", "error": str(error), "fund": funds.fund(conn, fund_id),
                     "typed": {"name": name, "target": target, "monthly": monthly},
                     "back_cents": funds.target_preview(conn, fund_id, target)})
-            if not is_htmx(request):
-                return RedirectResponse("/funds", status_code=303)
             return funds_page(request, conn, toast={"message": message})
 
     # Archive (in a Fund's Settings), Restore and Delete (Archived section; Delete also in Settings).
@@ -568,16 +573,12 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
     def archive_fund(request: Request, fund_id: int):
         with closing(db.connect(db_path)) as conn:
             message = funds.archive(conn, fund_id, clock())
-            if not is_htmx(request):
-                return RedirectResponse("/funds", status_code=303)
             return funds_page(request, conn, toast={"message": message})
 
     @app.post("/funds/{fund_id}/restore")
     def restore_fund(request: Request, fund_id: int):
         with closing(db.connect(db_path)) as conn:
             message = funds.restore(conn, fund_id, clock())
-            if not is_htmx(request):
-                return RedirectResponse("/funds", status_code=303)
             return funds_page(request, conn, toast={"message": message})
 
     @app.post("/funds/{fund_id}/delete")
@@ -589,11 +590,9 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             except funds.FundError as error:
                 return PlainTextResponse(str(error), status_code=409,
                                          headers={"HX-Trigger": json.dumps({"showToast": {"message": str(error)}})})
-            if not is_htmx(request):
-                return RedirectResponse("/funds", status_code=303)
             return funds_page(request, conn, toast={"message": message})
 
-    # History (in each Fund's menu): read-only, loaded into #fund-dialog. Before /funds/{id}/{kind} too.
+    # History (in each Fund's menu): read-only, loaded into base.html's #dialog. Before /funds/{id}/{kind} too.
     @app.get("/funds/{fund_id}/history", response_class=HTMLResponse)
     def fund_history(request: Request, fund_id: int):
         with closing(db.connect(db_path)) as conn:
@@ -601,53 +600,49 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                 "fund": funds.fund(conn, fund_id), "lines": funds.history(conn, fund_id, clock()),
                 "months": funds.HISTORY_MONTHS})
 
-    # Contribute and Withdraw: their dialog (loaded into the page's #fund-dialog), and its form.
-    fund_moves = {"contribute": funds.contribute, "withdraw": funds.withdraw}
+    # Contribute and Withdraw (a Fund contribution or Fund withdrawal): their dialog (loaded into
+    # base.html's #dialog), and its form. `past_target` is the owner's answer to the over-target question.
+    fund_entry_kinds = {
+        "contribute": lambda conn, fund_id, amount, past_target: funds.contribute(
+            conn, fund_id, amount, clock(), past_target or None),
+        "withdraw": lambda conn, fund_id, amount, past_target: funds.withdraw(conn, fund_id, amount, clock()),
+    }
 
     @app.get("/funds/{fund_id}/{kind}", response_class=HTMLResponse)
-    def fund_move_dialog(request: Request, fund_id: int, kind: str):
-        if kind not in fund_moves:
+    def fund_entry_dialog(request: Request, fund_id: int, kind: str):
+        if kind not in fund_entry_kinds:
             raise NotFound(kind)
         with closing(db.connect(db_path)) as conn:
-            return templates.TemplateResponse(request, "_fund_move_form.html", {
+            return templates.TemplateResponse(request, "_fund_entry_form.html", {
                 "dialog": {"kind": kind, "fund": funds.fund(conn, fund_id)}, "balances": funds.balances(conn)})
 
     @app.post("/funds/{fund_id}/{kind}")
-    def fund_move(request: Request, fund_id: int, kind: str, amount: str = Form(""), past_target: str = Form("")):
+    def fund_entry(request: Request, fund_id: int, kind: str, amount: str = Form(""), past_target: str = Form("")):
         """`past_target` is the owner's answer to the over-target question (funds.FIT or funds.RAISE)."""
-        if kind not in fund_moves:
+        make = fund_entry_kinds.get(kind)
+        if make is None:
             raise NotFound(kind)
         with closing(db.connect(db_path)) as conn:
             try:
-                if kind == "contribute":
-                    moved = funds.contribute(conn, fund_id, amount, clock(), past_target or None)
-                else:
-                    moved = funds.withdraw(conn, fund_id, amount, clock())
+                made = make(conn, fund_id, amount, past_target)
             except funds.PastTarget as question:
                 return funds_page(request, conn, {"kind": kind, "question": question, "typed": {"amount": amount},
                                                   "fund": question.fund})
             except funds.FundError as error:
                 return funds_page(request, conn, {"kind": kind, "error": str(error), "typed": {"amount": amount},
                                                   "fund": funds.fund(conn, fund_id)})
-            if not is_htmx(request):
-                return RedirectResponse("/funds", status_code=303)
             return funds_page(request, conn, toast={
-                "message": moved.message, "undo": f"/funds/entries/{moved.entry_id}/undo", "undo_target": "funds-list"})
+                "message": made.message, "undo": f"/funds/entries/{made.entry_id}/undo", "undo_target": "funds-list"})
 
     @app.post("/funds/entries/{entry_id}/undo")
-    def undo_fund_move(request: Request, entry_id: int):
-        """Undo in the toast after a Fund contribution or Fund withdrawal."""
+    def undo_fund_entry(request: Request, entry_id: int):
+        """Undo in the toast right after a Fund contribution or Fund withdrawal."""
         with closing(db.connect(db_path)) as conn:
             try:
                 message = funds.undo(conn, entry_id)
             except funds.FundError as error:
                 return PlainTextResponse(str(error), status_code=409)
-            if not is_htmx(request):
-                return RedirectResponse("/funds", status_code=303)
-            return templates.TemplateResponse(
-                request, "_funds_list.html",
-                {"funds": funds.funds(conn), "archived": funds.archived_funds(conn), "balances": funds.balances(conn)},
-                headers={"HX-Trigger": json.dumps({"showToast": {"message": message, "brief": True}})})
+            return funds_page(request, conn, toast={"message": message, "brief": True})
 
     # The banners under the navbar (base.html includes _notices.html in #notices).
     @app.get("/notices", response_class=HTMLResponse)
@@ -672,7 +667,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             "HX-Trigger": json.dumps({"showToast": {"message": message}})})
 
     # A banner's dialog (NoticeAnswer.dialog_url = /notices/{kind}/{key}), loaded into base.html's
-    # #notice-dialog, and its form. Each kind with a dialog: (its data from funds, its fragment).
+    # #dialog, and its form. Each kind with a dialog: (its data from funds, its fragment).
     notice_dialogs = {funds.SHORT: (funds.short_split, "_short_dialog.html")}
 
     def notice_dialog_page(request: Request, conn, kind: str, key: str, error: str = "",

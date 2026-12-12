@@ -18,7 +18,7 @@ def fund_row(page, name):
 
 
 def contribute(page, name, amount):
-    dialog = page.locator("#fund-dialog")
+    dialog = page.locator("#dialog")
     fund_row(page, name).get_by_role("button", name="Contribute").click()
     expect(dialog.get_by_role("heading")).to_have_text(f"Contribute to {name}")
     expect(page.get_by_label("Amount")).to_be_focused()
@@ -31,14 +31,14 @@ def test_contributing_past_the_target_asks_first(live_server, page, screenshot, 
     page.request.post(live_server + "/sync")
     page.request.post(live_server + "/funds", form={"name": "Car", "target": "1000", "start": "900"})
     page.goto(live_server + "/funds")
-    dialog = page.locator("#fund-dialog")
+    dialog = page.locator("#dialog")
 
     # Past the target: the question, not a contribution. Cancel changes nothing.
     contribute(page, "Car", "150")
     expect(dialog.get_by_role("heading")).to_have_text("That would go past Car’s target")
     expect(dialog).to_contain_text("Car has $900.00 and its target is $1,000.00. "
                                    "Adding $150.00 would make it $1,050.00.")
-    expect(page.locator("#fund-dialog.show")).to_be_visible()
+    expect(page.locator("#dialog.show")).to_be_visible()
     keep(screenshot("question"))
     dialog.get_by_role("button", name="Cancel").click()
     expect(dialog).to_be_hidden()

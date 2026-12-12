@@ -1,14 +1,13 @@
-{# The overspend popup (the content of #fund-question-modal, shown by static/app.js): a category change
+{# The overspend popup (the content of base.html's #dialog, shown by static/app.js): a category change
    would take a Fund below $0. OK posts the change again with overspend=ok; Cancel changes nothing. #}
+{% from "_dialog.html" import header, footer %}
 {% set over = preview.overspent %}
+{% set title -%}
+  {%- if over | length == 1 %}{{ over[0].name }} only has {{ over[0].balance_before_cents | dollars }}
+  {%- else %}These funds can’t cover all of it{% endif -%}
+{%- endset %}
 <div data-row="overspend">
-  <div class="modal-header">
-    <h5 class="modal-title" id="fund-question-title" data-field="title">
-      {%- if over | length == 1 %}{{ over[0].name }} only has {{ over[0].balance_before_cents | dollars }}
-      {%- else %}These funds can&rsquo;t cover all of it{% endif -%}
-    </h5>
-    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-  </div>
+  {{ header(title) }}
   <div class="modal-body">
     {% for e in over %}
     {% set spent = -e.moved_cents %}
@@ -24,9 +23,6 @@
       {{ preview.available_before_cents | dollars }} to {{ preview.available_after_cents | dollars }}.</p>
     {% endif %}
   </div>
-  <div class="modal-footer">
-    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
-    <button type="button" class="btn btn-primary" data-answer name="overspend" value="ok"
-            data-field="ok">OK, categorize as {{ category_name }}</button>
-  </div>
+  {% call footer() %}<button type="button" class="btn btn-primary" data-answer name="overspend" value="ok"
+          data-field="ok">OK, categorize as {{ category_name }}</button>{% endcall %}
 </div>

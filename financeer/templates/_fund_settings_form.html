@@ -1,10 +1,9 @@
-{# A Fund's Settings dialog (loaded into #fund-dialog). A refused change swaps it in again, showing why. #}
+{# A Fund's Settings dialog (loaded into base.html's #dialog). A refused change swaps it in again, showing why. #}
+{% from "_dialog.html" import header, footer %}
 {% set f = dialog.fund %}
-{% macro plain(cents) %}{% if cents %}{{ cents // 100 }}.{{ '%02d' | format(cents % 100) }}{% endif %}{% endmacro %}
 <form id="fund-settings-form" data-row="fund-settings" method="post" action="/funds/{{ f.id }}/settings"
       hx-post="/funds/{{ f.id }}/settings" hx-target="this" hx-swap="outerHTML">
-  <div class="modal-header"><h5 class="modal-title" id="fund-dialog-title" data-field="title">{{ f.name }} settings</h5>
-  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+  {{ header(f.name ~ " settings") }}
   <div class="modal-body">
     <div class="mb-3">
       <label class="form-label" for="fund-settings-name">Name</label>
@@ -15,7 +14,7 @@
       <label class="form-label" for="fund-settings-target">Target</label>
       <div class="input-group"><span class="input-group-text">$</span>
         <input id="fund-settings-target" name="target" class="form-control" inputmode="decimal" autocomplete="off"
-               value="{{ dialog.typed.target if dialog.typed else plain(f.target_cents) }}"
+               value="{{ dialog.typed.target if dialog.typed else f.target_cents | input_dollars }}"
                hx-post="/funds/{{ f.id }}/settings/hint" hx-trigger="input changed delay:150ms"
                hx-target="#fund-target-hint" hx-swap="innerHTML"></div>
       <div id="fund-target-hint" class="form-text" data-field="hint">
@@ -26,7 +25,7 @@
       <label class="form-label" for="fund-settings-monthly">Monthly contribution <span class="text-muted">(optional)</span></label>
       <div class="input-group"><span class="input-group-text">$</span>
         <input id="fund-settings-monthly" name="monthly" class="form-control" inputmode="decimal" autocomplete="off"
-               placeholder="none" value="{{ dialog.typed.monthly if dialog.typed else plain(f.monthly_cents) }}"></div>
+               placeholder="none" value="{{ dialog.typed.monthly if dialog.typed else f.monthly_cents | input_dollars }}"></div>
       <div class="form-text">Added on the 1st of each month, never past the target.</div>
     </div>
     <div class="text-danger small mt-2" role="alert" data-field="error">{{ dialog.error or '' }}</div>
@@ -44,8 +43,5 @@
       </div>
     </div>
   </div>
-  <div class="modal-footer">
-    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
-    <button type="submit" class="btn btn-primary">Save</button>
-  </div>
+  {% call footer() %}<button type="submit" class="btn btn-primary">Save</button>{% endcall %}
 </form>

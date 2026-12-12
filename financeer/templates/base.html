@@ -44,9 +44,12 @@
   <div id="notices" hx-get="/notices" hx-trigger="showToast from:body" hx-swap="innerHTML">
     {% include "_notices.html" %}
   </div>
-  {# A banner's dialog (like short on the 1st's Decide): its button loads the content, static/app.js opens it. #}
-  <div class="modal fade" id="notice-dialog" tabindex="-1" aria-labelledby="notice-dialog-title">
-    <div class="modal-dialog"><div class="modal-content"></div></div>
+  {# The one dialog whose content is loaded: Contribute, Withdraw, a Fund's Settings and History, a banner's
+     dialog, Cover from a fund, and the Funds popups before a category change. A button loads the content
+     (hx-get into "#dialog .modal-content") and static/app.js opens it; a page that must show it open
+     (a refused plain post) fills the blocks. Its pieces are in _dialog.html. #}
+  <div class="modal fade" id="dialog" tabindex="-1" aria-labelledby="dialog-title"{% block dialog_open %}{% endblock %}>
+    <div class="modal-dialog"><div class="modal-content">{% block dialog %}{% endblock %}</div></div>
   </div>
 
   <main class="container-fluid px-4 py-4">

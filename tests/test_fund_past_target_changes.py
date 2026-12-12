@@ -30,7 +30,7 @@ def app(db_path, fake_plaid, funds_layout):
     ticks = itertools.count()
     app = create_app(db_path=db_path, plaid=fake_plaid, access_token=FAKE_ACCESS_TOKEN,
                      clock=lambda: NOW + timedelta(seconds=next(ticks)))
-    use_funds_layout(db_path, funds_layout)
+    use_funds_layout(app, funds_layout)
     return app
 
 
@@ -316,3 +316,34 @@ def test_a_refund_that_raised_the_target_has_nothing_held(client, fake_plaid):
     month = section_row(client, "2026-12", "Car")
     assert month["end"] == "$1,150.00"
     assert "held-at-target" not in month
+
+
+def test_one_change_taking_two_funds_past_their_targets_asks_about_both(client, fake_plaid):
+    checking(client, fake_plaid, "3000.00")
+    car = new_fund(client, "Car", "1000", start="1000")
+    christmas = new_fund(client, "Christmas", "500", start="500")
+    fake_plaid.add("a", date="2026-12-03", amount="200", name="JOES AUTO REPAIR")
+    fake_plaid.add("b", date="2026-12-04", amount="100", name="JOES AUTO REPAIR")
+    client.post("/sync")
+    choose(client, "a", "Car")
+    choose(client, "b", "Christmas", scope="all")  # not set one by one, so a later "Also apply" includes it
+    contribute(client, car, "200")
+    contribute(client, christmas, "100")
+
+    response = choose(client, "a", "Shopping", scope="all")
+
+    question = asked(response)
+    assert question["title"] == "That would go past 2 funds’ targets"
+    assert question["raise"] == "Raise the targets"
+    listed = {r["id"]: r["detail"] for r in rows(response.text) if r["id"].startswith("past-target-fund-")}
+    assert listed == {
+        f"past-target-fund-{car}": "Car has $1,000.00 and its target is $1,000.00. This would make it $1,200.00.",
+        f"past-target-fund-{christmas}": ("Christmas has $500.00 and its target is $500.00. "
+                                          "This would make it $600.00."),
+    }
+
+    choose(client, "a", "Shopping", scope="all", past_target="raise")
+
+    assert category_of(client, "a") == "Shopping" and category_of(client, "b") == "Shopping"
+    assert (balance(client, "Car"), target(client, "Car")) == ("$1,200.00", "$1,200.00")
+    assert (balance(client, "Christmas"), target(client, "Christmas")) == ("$600.00", "$600.00")

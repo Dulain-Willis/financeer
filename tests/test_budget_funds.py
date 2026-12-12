@@ -31,7 +31,7 @@ def client(db_path, fake_plaid, clock, funds_layout):
     fake_plaid.set_checking_balance("2000.00")
     fake_plaid.add("rent", date="2026-10-15", amount="1200", name="RENT")
     app = create_app(db_path=db_path, plaid=fake_plaid, access_token=FAKE_ACCESS_TOKEN, clock=clock)
-    use_funds_layout(db_path, funds_layout)
+    use_funds_layout(app, funds_layout)
     with TestClient(app) as c:
         c.post("/sync")
         yield c
@@ -195,3 +195,18 @@ def test_a_month_before_the_archive_shows_the_fund_as_it_was(client, clock):
     assert (november["start"], november["added"], november["spent"], november["end"]) == (
         "$400.00", "—", "—", "$400.00")
     assert "(archived)" not in client.get("/?month=2026-11").text
+
+
+def test_a_lowered_target_counts_what_went_back_to_available_in_added(client, fake_plaid, clock):
+    car = new_fund(client, "Car", "1000")
+    contribute(client, car, "400")
+    clock.now = datetime(2026, 11, 5, 10, 0)
+    contribute(client, car, "100")
+    client.post(f"/funds/{car}/settings", data={"name": "Car", "target": "300", "monthly": ""})
+    clock.now = datetime(2026, 12, 15, 9, 30)
+
+    november = section_row(client, "2026-11", "Car")
+
+    # $500 - $200 back to Available = $300: Start + Added - Spent = End.
+    assert (november["start"], november["added"], november["spent"], november["end"]) == (
+        "$400.00", "−$100.00", "—", "$300.00")

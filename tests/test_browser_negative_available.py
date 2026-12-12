@@ -42,7 +42,7 @@ def test_available_below_zero(live_server, page, screenshot, fake_plaid):
 
     # The card's link opens the cover dialog: Available afterwards updates as amounts are typed.
     page.get_by_role("link", name="Cover from a fund").click()
-    dialog = page.locator("#notice-dialog")
+    dialog = page.locator("#dialog")
     expect(dialog).to_be_visible()
     expect(dialog.locator(".modal-title")).to_have_text("Cover -$500.00 from a fund")
     expect(dialog.get_by_label("Car")).to_be_focused()

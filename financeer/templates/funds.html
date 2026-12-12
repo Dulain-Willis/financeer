@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Funds{% endblock %}
+{% from "_dialog.html" import header %}
 {% block content %}
 <div class="d-flex align-items-center gap-3 mb-2">
   <h1 class="h4 m-0">Funds</h1>
@@ -13,20 +14,17 @@
 {# New fund. A refused fund swaps in the form again, showing why (static/app.js keeps the dialog open). #}
 <div class="modal fade" id="new-fund" tabindex="-1" aria-labelledby="new-fund-title"{% if error %} data-open{% endif %}>
   <div class="modal-dialog"><div class="modal-content">
-    <div class="modal-header"><h5 class="modal-title" id="new-fund-title">New fund</h5>
-      <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    {{ header("New fund", "new-fund-title") }}
     {% include "_new_fund_form.html" %}
   </div></div>
 </div>
 
-{# Contribute / Withdraw / Settings: the row's button or menu loads the dialog's content
-   (_fund_move_form.html or _fund_settings_form.html) and static/app.js opens it. #}
-<div class="modal fade" id="fund-dialog" tabindex="-1" aria-labelledby="fund-dialog-title"
-     {%- if dialog.kind in ("contribute", "withdraw", "settings") %} data-open{% endif %}>
-  <div class="modal-dialog"><div class="modal-content">
-    {% if dialog.kind in ("contribute", "withdraw") %}{% include "_fund_move_form.html" %}
-    {%- elif dialog.kind == "settings" %}{% include "_fund_settings_form.html" %}{% endif %}
-  </div></div>
-</div>
 <p class="text-muted small mt-4">Contributions come out of Available. Withdrawals go back into Available. Nothing moves at the bank.</p>
 {% endblock %}
+
+{# A refused plain post of Contribute / Withdraw / Settings: the page shows base.html's #dialog open with it. #}
+{% block dialog_open %}{% if dialog.kind in ("contribute", "withdraw", "settings") %} data-open{% endif %}{% endblock %}
+{% block dialog %}
+{%- if dialog.kind in ("contribute", "withdraw") %}{% include "_fund_entry_form.html" %}
+{%- elif dialog.kind == "settings" %}{% include "_fund_settings_form.html" %}{% endif %}
+{%- endblock %}

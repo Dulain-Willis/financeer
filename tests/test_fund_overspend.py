@@ -59,7 +59,7 @@ def test_categorizing_more_than_the_fund_holds_asks_first_and_changes_nothing(cl
     assert popup["title"] == "Car only has $500.00"
     assert popup["detail"] == ("This charge is $800.00. $500.00 comes out of Car, which drops to $0, "
                                "and the other $300.00 comes out of Available.")
-    assert popup["available"] == "Available goes from $3,500.00 to $4,000.00."
+    assert popup["available"] == "Available goes from $4,300.00 to $4,000.00."
     assert popup["ok"] == "OK, categorize as Car"
     # Nothing changed until the owner says OK (Cancel just never sends it).
     assert category_of(client, "repair") == "Choose a category..."

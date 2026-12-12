@@ -105,7 +105,7 @@ class Fund:
 
 
 @dataclass(frozen=True)
-class Moved:
+class FundEntry:
     """A Fund contribution or Fund withdrawal that was made: what the toast says, and what its Undo undoes."""
     entry_id: int
     message: str
@@ -194,13 +194,13 @@ class FundMonth:
     archived: bool  # archived as of the month's end
     target_cents: int  # the Fund target in effect at the end of the month
     start_cents: int  # the balance when the month began
-    added_cents: int  # contributions and monthly contributions minus withdrawals (negative: more withdrawn)
+    added_cents: int  # contributions and monthly contributions minus withdrawals and what a lowered
+    #                   target sent back to Available (negative: more taken out)
     spent_cents: int  # transactions in the Fund, net of refunds (negative: more refunded than spent)
     end_cents: int  # the balance at the end of the month (now, for the current month)
     overspent_cents: int  # how much of the month's spending the Fund couldn't cover: it came out of Available
     # How much of the month's refunds (or other money in) stayed in Available because the Fund
-    # was at its target (#29). start + added - spent + overspent - held_at_target = end
-    # (a lowered target trims the balance too).
+    # was at its target (#29). start + added - spent + overspent - held_at_target = end.
     held_at_target_cents: int = 0
 
     @property
@@ -239,6 +239,8 @@ def month_activity(conn: sqlite3.Connection, month: str) -> list[FundMonth]:
             fund["added"] += event.cents
         elif event.kind == WITHDRAWAL:
             fund["added"] -= event.cents
+        elif event.kind == TARGET:  # a target below the balance sent the rest back to Available
+            fund["added"] += step.balance_after_cents - step.balance_before_cents
         elif event.kind == TRANSACTION:
             fund["spent"] -= event.cents
         fund["over"] += step.below_zero_cents
@@ -359,7 +361,7 @@ def create(conn: sqlite3.Connection, name: str, target: str, monthly: str = "", 
 
 
 def contribute(conn: sqlite3.Connection, fund_id: int, amount: str, now: datetime,
-               past_target: str | None = None) -> Moved:
+               past_target: str | None = None) -> FundEntry:
     """A Fund contribution of `amount` (as typed) from Available. Raises FundError
     above Available. Past the Fund target it raises PastTarget, changing nothing,
     unless `past_target` already answers that question: FIT adds only what fits,
@@ -383,10 +385,10 @@ def contribute(conn: sqlite3.Connection, fund_id: int, amount: str, now: datetim
     message = f"Contributed {money.unsigned(cents)} to {target.name}."
     if raised:
         message += f" Its target is now {money.unsigned(raised)}."
-    return Moved(entry_id, message)
+    return FundEntry(entry_id, message)
 
 
-def withdraw(conn: sqlite3.Connection, fund_id: int, amount: str, now: datetime) -> Moved:
+def withdraw(conn: sqlite3.Connection, fund_id: int, amount: str, now: datetime) -> FundEntry:
     """A Fund withdrawal of `amount` (as typed) back into Available. Raises FundError above the balance."""
     cents = _amount(amount, "Enter an amount, like 50.")
     if cents is None:
@@ -396,7 +398,7 @@ def withdraw(conn: sqlite3.Connection, fund_id: int, amount: str, now: datetime)
         if cents > source.balance_cents:
             raise FundError(f"{source.name} only has {money.unsigned(source.balance_cents)}.")
         entry_id = _record(conn, fund_id, WITHDRAWAL, cents, now)
-    return Moved(entry_id, f"Withdrew {money.unsigned(cents)} from {source.name} into Available.")
+    return FundEntry(entry_id, f"Withdrew {money.unsigned(cents)} from {source.name} into Available.")
 
 
 def change_settings(conn: sqlite3.Connection, fund_id: int, name: str, target: str, monthly: str,
@@ -500,15 +502,21 @@ def target_preview(conn: sqlite3.Connection, fund_id: int, target: str) -> int:
 
 
 def undo(conn: sqlite3.Connection, entry_id: int) -> str:
-    """Undo a Fund contribution or Fund withdrawal (the toast's Undo): its entry
-    leaves the history, so every balance is as if it never happened. Returns the
-    toast's message. Raises NotFound for anything else, and FundError when
-    Available can no longer cover a withdrawal's money going back into the Fund."""
+    """Undo a Fund contribution or Fund withdrawal right after it (the toast's Undo):
+    its entry leaves the history, so every balance is as if it never happened.
+    Returns the toast's message. Raises NotFound for anything else; FundError when
+    the Fund has a later ledger entry (Undo is only for the latest one: older history
+    is never deleted), or when Available can no longer cover a withdrawal's money
+    going back into the Fund."""
     with db.transaction(conn):
         entry = conn.execute("SELECT fund_id, kind, amount_cents, at FROM fund_entries WHERE id = ? AND kind IN (?, ?)",
                              (entry_id, CONTRIBUTION, WITHDRAWAL)).fetchone()
         if entry is None:
             raise NotFound(entry_id)
+        if conn.execute("SELECT 1 FROM fund_entries WHERE fund_id = ? AND (at > ? OR (at = ? AND id > ?))",
+                        (entry["fund_id"], entry["at"], entry["at"], entry_id)).fetchone():
+            name = conn.execute("SELECT name FROM categories WHERE id = ?", (entry["fund_id"],)).fetchone()["name"]
+            raise FundError(f"Too late to undo: {name} changed since.")
         if entry["kind"] == WITHDRAWAL:
             _check_available(conn, entry["amount_cents"])
         conn.execute("DELETE FROM fund_entries WHERE id = ?", (entry_id,))
@@ -556,6 +564,8 @@ class FundEffect:
 class Preview:
     """What a proposed category change would do to the Funds and to Available."""
     effects: list[FundEffect]  # every Fund whose history the change touches, in creation order
+    # The popup's "Available goes from ... to ...": Available as if the moved transactions had never
+    # happened, and Available with them in their new categories (the change's whole effect on it).
     available_before_cents: int | None  # None until a Checking balance has been read
     available_after_cents: int | None
     # [(plaid_id, fund_id, cents)]: each transaction that would push its Fund below $0, and by how much
@@ -610,10 +620,13 @@ def preview(conn: sqlite3.Connection, moves: Mapping[str, int | None]) -> Previe
     overflows = [(plaid_ids[row_id], fund_id, cents) for fund_id, state in after.items()
                  for row_id, cents in state.overflows.items()
                  if row_id in plaid_ids and cents > before[fund_id].overflows.get(row_id, 0)]
-    split = checking.balances(conn, sum(state.balance_cents for state in before.values()))
-    shift = sum(state.balance_cents for state in after.values()) - sum(s.balance_cents for s in before.values())
-    return Preview(effects, None if split is None else split.available_cents,
-                   None if split is None else split.available_cents - shift, overflows)
+    split = checking.balances(conn, 0)
+    if split is None:
+        return Preview(effects, None, None, overflows)
+    without = _walk(conn, moves={plaid_id: None for plaid_id in moves})  # in no Fund...
+    never_happened = split.checking_cents - sum(cents for _, _, cents in old.values())  # ... nor in Checking
+    return Preview(effects, never_happened - sum(s.balance_cents for s in without.values()),
+                   split.checking_cents - sum(s.balance_cents for s in after.values()), overflows)
 
 
 def _new_past_target(before: _State, after: _State) -> int:
@@ -715,7 +728,7 @@ def confirm_overspends(conn: sqlite3.Connection, confirmed: Preview, now: dateti
     notice (#28) leaves those out. Runs inside the caller's database transaction,
     together with the change itself."""
     conn.executemany("INSERT INTO overspend_confirmations (plaid_id, fund_id, cents, at) VALUES (?, ?, ?, ?)",
-                     [(plaid_id, fund_id, cents, now.isoformat(timespec="microseconds"))
+                     [(plaid_id, fund_id, cents, _iso(now))
                       for plaid_id, fund_id, cents in confirmed.overflows])
 
 
@@ -769,7 +782,7 @@ class NoticeAnswer:
     label: str
     style: str  # Bootstrap button classes, like "btn-warning"
     # A button that opens a dialog instead of answering: the dialog's HTML comes
-    # from this URL (into the base page's #notice-dialog), and the dialog's form
+    # from this URL (into the base page's #dialog), and the dialog's form
     # posts the real answer (one of Notice.dialog_answers) to POST /notices.
     dialog_url: str | None = None
 
@@ -858,7 +871,7 @@ def _overspent_notices(conn: sqlite3.Connection) -> list[Notice]:
 def _acknowledge_overspent(conn: sqlite3.Connection, notice: Notice, answer: str, now: datetime) -> str:
     fund_id, cents = (int(part) for part in notice.key.split("-"))
     conn.executemany("INSERT INTO overspend_confirmations (plaid_id, fund_id, cents, at) VALUES (?, ?, ?, ?)",
-                     [(o.plaid_id, fund_id, o.cents, now.isoformat(timespec="microseconds"))
+                     [(o.plaid_id, fund_id, o.cents, _iso(now))
                       for o in _overspends(conn) if o.fund_id == fund_id and not o.confirmed])
     name = conn.execute("SELECT name FROM categories WHERE id = ?", (fund_id,)).fetchone()["name"]
     return f"Noted: {money.unsigned(cents)} came out of Available for {name}."
@@ -1016,8 +1029,9 @@ LEAVE = "leave"
 
 
 def watch_available(conn: sqlite3.Connection) -> None:
-    """Forget a "Leave it" once Available is at or above $0 (each banner check,
-    and the daily jobs' every-minute check, so a dip between visits still counts)."""
+    """Forget a "Leave it" once Available is at or above $0. Called wherever Available
+    is looked at: before the banners are shown (each page) and by the daily jobs'
+    every-minute check, so a dip between visits still counts. `notices` itself only reads."""
     free = available(conn)
     # Write only when there is something to forget: this runs on every page and every minute.
     if free is not None and free >= 0 and conn.execute("SELECT 1 FROM negative_available_left").fetchone():
@@ -1026,7 +1040,6 @@ def watch_available(conn: sqlite3.Connection) -> None:
 
 
 def _negative_notices(conn: sqlite3.Connection) -> list[Notice]:
-    watch_available(conn)
     free = available(conn)
     if free is None or free >= 0 or conn.execute("SELECT 1 FROM negative_available_left").fetchone():
         return []
@@ -1043,7 +1056,7 @@ def _leave_negative(conn: sqlite3.Connection, notice: Notice, answer: str, now: 
 
 def _leave_dip(conn: sqlite3.Connection, available_cents: int, now: datetime) -> None:
     conn.execute("INSERT OR REPLACE INTO negative_available_left (id, available_cents, at) VALUES (1, ?, ?)",
-                 (available_cents, now.isoformat(timespec="microseconds")))
+                 (available_cents, _iso(now)))
 
 
 @dataclass(frozen=True)
@@ -1135,7 +1148,7 @@ def run_monthly(conn: sqlite3.Connection, now: datetime) -> None:
         status = RUN_DONE if total <= free else RUN_WAITING
         conn.execute("INSERT INTO monthly_runs (month, status, ran_at, due_cents, available_cents)"
                      " VALUES (?, ?, ?, ?, ?)",
-                     (month, status, now.isoformat(timespec="microseconds"), total, free))
+                     (month, status, _iso(now), total, free))
         if status == RUN_DONE:
             for fund_id, cents in due.items():
                 _record(conn, fund_id, MONTHLY, cents, now)
@@ -1376,7 +1389,7 @@ def _record(conn: sqlite3.Connection, fund_id: int, kind: str, cents: int, now: 
 
 
 def _iso(now: datetime) -> str:
-    """A moment as the fund ledger stores it."""
+    """A moment as the Funds tables store it (to the microsecond)."""
     return now.isoformat(timespec="microseconds")
 
 
