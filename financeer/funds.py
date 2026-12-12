@@ -941,7 +941,8 @@ def watch_available(conn: sqlite3.Connection) -> None:
     """Forget a "Leave it" once Available is at or above $0 (each banner check,
     and the daily jobs' every-minute check, so a dip between visits still counts)."""
     free = available(conn)
-    if free is not None and free >= 0:
+    # Write only when there is something to forget: this runs on every page and every minute.
+    if free is not None and free >= 0 and conn.execute("SELECT 1 FROM negative_available_left").fetchone():
         with db.transaction(conn):
             conn.execute("DELETE FROM negative_available_left")
 
