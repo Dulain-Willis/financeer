@@ -7,11 +7,16 @@
       <div class="input-group"><span class="input-group-text">$</span>
         <input id="fund-target" name="target" class="form-control" inputmode="decimal" placeholder="1,000.00"
                value="{{ typed.target or '' }}"></div></div>
-    <div class="mb-1"><label class="form-label" for="fund-monthly">Monthly contribution <span class="text-muted">(optional)</span></label>
+    <div class="mb-3"><label class="form-label" for="fund-monthly">Monthly contribution <span class="text-muted">(optional)</span></label>
       <div class="input-group"><span class="input-group-text">$</span>
         <input id="fund-monthly" name="monthly" class="form-control" inputmode="decimal" placeholder="none"
                value="{{ typed.monthly or '' }}"></div>
       <div class="form-text">Starts on the next 1st.</div></div>
+    <div class="mb-1"><label class="form-label" for="fund-start">Start with <span class="text-muted">(optional)</span></label>
+      <div class="input-group"><span class="input-group-text">$</span>
+        <input id="fund-start" name="start" class="form-control" inputmode="decimal" placeholder="0.00"
+               value="{{ typed.start or '' }}"></div>
+      <div class="form-text">Comes out of Available now.</div></div>
     <div class="text-danger small" role="alert" data-field="error">{{ error or '' }}</div>
   </div>
   <div class="modal-footer">

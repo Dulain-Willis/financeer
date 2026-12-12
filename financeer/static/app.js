@@ -16,14 +16,17 @@ document.addEventListener("htmx:beforeSwap", function (event) {
 
 var toastTimers = [];
 var toastUndoUrl = null;
+var toastUndoTarget = null;
 
 // `toast` is {message}, plus `undo` (a URL) after a change that can be undone,
-// or `brief` after an Undo: then it fades out quickly.
+// or `brief` after an Undo: then it fades out quickly. The Undo response
+// replaces the element whose id is `undo_target` (default: the transaction list). (Not `target`: htmx would dispatch the event there.)
 function showToast(toast) {
   var element = document.getElementById("toast");
   var undoButton = element.querySelector(".toast-undo");
   element.querySelector(".toast-message").textContent = toast.message;
   toastUndoUrl = toast.undo || null;
+  toastUndoTarget = toast.undo_target || null;
   undoButton.classList.toggle("d-none", !toastUndoUrl);
   element.classList.remove("d-none", "fade-out");
   toastTimers.forEach(clearTimeout);
@@ -42,11 +45,18 @@ function hideToast() {
 document.body.addEventListener("showToast", function (event) { showToast(event.detail); });
 document.getElementById("toast").querySelector(".toast-close").addEventListener("click", hideToast);
 document.getElementById("toast").querySelector(".toast-undo").addEventListener("click", async function () {
-  var url = toastUndoUrl;
+  var url = toastUndoUrl, target = toastUndoTarget;
   hideToast();
   var response = await fetch(url, { method: "POST", headers: { "HX-Request": "true" } });
+  if (response.status === 409) return showToast({ message: await response.text() });  // refused: says why
   if (!response.ok) return;
-  replaceTransactionList(await response.text());
+  if (target) {
+    var element = document.getElementById(target);
+    element.innerHTML = await response.text();
+    htmx.process(element);
+  } else {
+    replaceTransactionList(await response.text());
+  }
   runTriggers(response);
 });
 
@@ -356,10 +366,12 @@ document.addEventListener("click", function (event) {
   select.classList.remove("d-none");
 });
 
-// ---- Funds page: the New fund dialog ------------------------------------------
+// ---- Funds page: the New fund, Contribute and Withdraw dialogs ----------------
 
-// A fund was created: close the dialog and empty it for the next one.
+// A fund was created, or money moved: close the dialogs and empty New fund for the next one.
 document.body.addEventListener("fundSaved", function () {
+  var moveDialog = document.getElementById("fund-dialog");
+  if (moveDialog) bootstrap.Modal.getOrCreateInstance(moveDialog).hide();
   var dialog = document.getElementById("new-fund");
   if (!dialog) return;
   bootstrap.Modal.getOrCreateInstance(dialog).hide();
@@ -372,4 +384,15 @@ document.body.addEventListener("fundSaved", function () {
   if (!dialog) return;
   if (dialog.hasAttribute("data-open")) bootstrap.Modal.getOrCreateInstance(dialog).show();  // a refused plain post
   dialog.addEventListener("shown.bs.modal", function () { document.getElementById("fund-name").focus(); });
+})();
+// Contribute / Withdraw: the row's button loads the dialog's content, then it opens.
+(function () {
+  var dialog = document.getElementById("fund-dialog");
+  if (!dialog) return;
+  var modal = bootstrap.Modal.getOrCreateInstance(dialog);
+  if (dialog.hasAttribute("data-open")) modal.show();  // a refused plain post
+  document.addEventListener("htmx:afterSwap", function (event) {
+    if (event.detail.target.closest("#fund-dialog") && event.detail.requestConfig.verb === "get") modal.show();
+  });
+  dialog.addEventListener("shown.bs.modal", function () { document.getElementById("fund-amount").select(); });
 })();

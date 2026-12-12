@@ -1,0 +1,26 @@
+{# The Contribute or Withdraw dialog's content (loaded into #fund-dialog). A refused amount swaps it in again, showing why. #}
+{% set f = dialog.fund %}
+{% set contributing = dialog.kind == "contribute" %}
+<form id="fund-move-form" data-row="fund-dialog" method="post" action="/funds/{{ f.id }}/{{ dialog.kind }}"
+      hx-post="/funds/{{ f.id }}/{{ dialog.kind }}" hx-target="this" hx-swap="outerHTML">
+  <div class="modal-header"><h5 class="modal-title" id="fund-dialog-title">
+  {{ "Contribute to" if contributing else "Withdraw from" }} {{ f.name }}</h5>
+  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+  <div class="modal-body">
+    <label class="form-label" for="fund-amount">Amount</label>
+    <div class="input-group"><span class="input-group-text">$</span>
+      <input id="fund-amount" name="amount" class="form-control" inputmode="decimal" autocomplete="off"
+             placeholder="0.00"
+             {#- Withdraw starts with the whole balance, as plain dollars ("250.00"). #}
+             value="{% if dialog.typed %}{{ dialog.typed.amount }}{% elif not contributing %}{{ f.balance_cents // 100 }}.{{ '%02d' | format(f.balance_cents % 100) }}{% endif %}"></div>
+    <div class="form-text" data-field="hint">
+      {%- if contributing %}{% if balances %}{{ balances.available_cents | dollars }} Available &middot; {% endif %}{{ f.name }} has {{ f.balance_cents | dollars }} of {{ f.target_cents | dollars }}
+      {%- else %}Goes back into Available. {{ f.name }} has {{ f.balance_cents | dollars }}.{% endif -%}
+    </div>
+    <div class="text-danger small mt-2" role="alert" data-field="error">{{ dialog.error or '' }}</div>
+  </div>
+  <div class="modal-footer">
+    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+    <button type="submit" class="btn btn-primary">{{ "Contribute" if contributing else "Withdraw" }}</button>
+  </div>
+</form>
