@@ -4,10 +4,14 @@
 {{ empty_state("bi-piggy-bank", "No funds yet",
    "A fund sets part of your checking aside for something like Car, Christmas or Emergency. Click New fund to start one.") }}
 {% else %}
+<p class="text-muted small mb-3" data-row="funds-summary"><span data-field="summary">
+  {{- funds | sum(attribute="balance_cents") | dollars }} set aside in {{ funds | length }} fund{{ "" if funds | length == 1 else "s" }}
+  {%- if balances %} &middot; <span class="{{ 'text-danger' if balances.available_cents < 0 }}">{{ balances.available_cents | dollars }} Available</span>{% endif -%}
+</span></p>
 <div class="card">
   <table class="table mb-0 align-middle">
     <thead><tr><th>Fund</th><th style="width:28%">Toward target</th><th class="text-end">Balance</th>
-      <th class="text-end">Target</th><th>Monthly</th></tr></thead>
+      <th class="text-end">Target</th><th>Monthly</th><th></th></tr></thead>
     <tbody>
       {% for f in funds %}
       <tr data-row="fund-{{ f.id }}">
@@ -25,6 +29,13 @@
           {%- elif f.full %}<span class="text-muted">+{{ f.monthly_cents | dollars }} on the 1st &middot; paused, target reached</span>
           {%- else %}+{{ f.monthly_cents | dollars }} on the 1st{% endif -%}
         </td>
+        <td class="text-end text-nowrap"><div class="d-inline-flex gap-2 align-items-center">
+          <button type="button" class="btn btn-outline-primary btn-sm" data-action="contribute"
+                  hx-get="/funds/{{ f.id }}/contribute" hx-target="#fund-dialog .modal-content">Contribute</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" data-action="withdraw"
+                  hx-get="/funds/{{ f.id }}/withdraw" hx-target="#fund-dialog .modal-content"
+                  {%- if not f.balance_cents %} disabled{% endif %}>Withdraw</button>
+        </div></td>
       </tr>
       {% endfor %}
     </tbody>

@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from financeer import (budget, categorization, change_history, checking, connection, daily, db, funds, money, months,
+from financeer import (budget, categorization, change_history, connection, daily, db, funds, money, months,
                        sync, transactions)
 from financeer.categorization import CategoryError, NotFound
 from financeer.plaid_adapter import PlaidAdapter, PlaidError
@@ -149,7 +149,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                 "has_transactions": transactions.history_start(conn) is not None,
                 "budget": budget.month_budget(conn, month),
                 # Only today's balance is known, so past months show no Checking or Available.
-                "balances": checking.balances(conn) if month == current_month() else None,
+                "balances": funds.balances(conn) if month == current_month() else None,
                 "past_month": month != current_month()})
 
     @app.exception_handler(NotFound)
@@ -393,19 +393,26 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             return change_categories(request, conn, lambda: categorization.delete_saved_categorization(conn, saved_id),
                                      "saved")
 
-    def funds_page(request: Request, conn, error: str | None = None, typed: dict | None = None,
-                   toast: str | None = None) -> Response:
-        """The Funds page. After a change, HTMX gets only the list (and a toast);
-        a refused one answers 422 with the New fund form showing why."""
-        context = {"section": "funds", "funds": funds.funds(conn), "error": error, "typed": typed or {}}
-        if error:
-            fragment = "_new_fund_form.html" if is_htmx(request) else "funds.html"
+    def funds_page(request: Request, conn, dialog: dict | None = None, toast: dict | None = None) -> Response:
+        """The Funds page. After a change, HTMX gets only the list (and a toast).
+        A refused change answers 422 with its dialog's form showing why (the whole
+        page with that dialog open, for a plain form post).
+
+        `dialog` is {"kind": "new" | "contribute" | "withdraw", "error", "typed", "fund"}."""
+        dialog = dialog or {}
+        context = {"section": "funds", "funds": funds.funds(conn), "balances": funds.balances(conn),
+                   "dialog": dialog, "error": dialog.get("error") if dialog.get("kind") == "new" else None,
+                   "typed": dialog.get("typed", {})}
+        if dialog.get("error"):
+            if not is_htmx(request):
+                return templates.TemplateResponse(request, "funds.html", context, status_code=422)
+            fragment = "_new_fund_form.html" if dialog["kind"] == "new" else "_fund_move_form.html"
             return templates.TemplateResponse(request, fragment, context, status_code=422)
         if toast:
-            # The dialog's form posted: the new list goes in its place on the page.
+            # A dialog's form posted: the new list goes in its place on the page.
             return templates.TemplateResponse(request, "_funds_list.html", context, headers={
                 "HX-Retarget": "#funds-list", "HX-Reswap": "innerHTML",
-                "HX-Trigger": json.dumps({"showToast": {"message": toast}, "fundSaved": True})})
+                "HX-Trigger": json.dumps({"showToast": toast, "fundSaved": True})})
         return templates.TemplateResponse(request, "funds.html", context)
 
     @app.get("/funds", response_class=HTMLResponse)
@@ -414,16 +421,59 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             return funds_page(request, conn)
 
     @app.post("/funds")
-    def create_fund(request: Request, name: str = Form(""), target: str = Form(""), monthly: str = Form("")):
+    def create_fund(request: Request, name: str = Form(""), target: str = Form(""), monthly: str = Form(""),
+                    start: str = Form("")):
         """The New fund dialog."""
         with closing(db.connect(db_path)) as conn:
             try:
-                funds.create(conn, name, target, monthly)
+                funds.create(conn, name, target, monthly, start, clock())
             except CategoryError as error:  # a FundError, or the name is taken
-                return funds_page(request, conn, str(error), {"name": name, "target": target, "monthly": monthly})
+                return funds_page(request, conn, {"kind": "new", "error": str(error), "typed": {
+                    "name": name, "target": target, "monthly": monthly, "start": start}})
             if not is_htmx(request):
                 return RedirectResponse("/funds", status_code=303)
-            return funds_page(request, conn, toast=f"Created {' '.join(name.split())}.")
+            return funds_page(request, conn, toast={"message": f"Created {' '.join(name.split())}."})
+
+    # Contribute and Withdraw: their dialog (loaded into the page's #fund-dialog), and its form.
+    fund_moves = {"contribute": funds.contribute, "withdraw": funds.withdraw}
+
+    @app.get("/funds/{fund_id}/{kind}", response_class=HTMLResponse)
+    def fund_move_dialog(request: Request, fund_id: int, kind: str):
+        if kind not in fund_moves:
+            raise NotFound(kind)
+        with closing(db.connect(db_path)) as conn:
+            return templates.TemplateResponse(request, "_fund_move_form.html", {
+                "dialog": {"kind": kind, "fund": funds.fund(conn, fund_id)}, "balances": funds.balances(conn)})
+
+    @app.post("/funds/{fund_id}/{kind}")
+    def fund_move(request: Request, fund_id: int, kind: str, amount: str = Form("")):
+        if kind not in fund_moves:
+            raise NotFound(kind)
+        with closing(db.connect(db_path)) as conn:
+            try:
+                moved = fund_moves[kind](conn, fund_id, amount, clock())
+            except funds.FundError as error:
+                return funds_page(request, conn, {"kind": kind, "error": str(error), "typed": {"amount": amount},
+                                                  "fund": funds.fund(conn, fund_id)})
+            if not is_htmx(request):
+                return RedirectResponse("/funds", status_code=303)
+            return funds_page(request, conn, toast={
+                "message": moved.message, "undo": f"/funds/entries/{moved.entry_id}/undo", "undo_target": "funds-list"})
+
+    @app.post("/funds/entries/{entry_id}/undo")
+    def undo_fund_move(request: Request, entry_id: int):
+        """Undo in the toast after a Fund contribution or Fund withdrawal."""
+        with closing(db.connect(db_path)) as conn:
+            try:
+                message = funds.undo(conn, entry_id)
+            except funds.FundError as error:
+                return PlainTextResponse(str(error), status_code=409)
+            if not is_htmx(request):
+                return RedirectResponse("/funds", status_code=303)
+            return templates.TemplateResponse(
+                request, "_funds_list.html",
+                {"funds": funds.funds(conn), "balances": funds.balances(conn)},
+                headers={"HX-Trigger": json.dumps({"showToast": {"message": message, "brief": True}})})
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request, synced: int | None = None):

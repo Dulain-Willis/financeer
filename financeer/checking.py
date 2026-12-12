@@ -38,9 +38,10 @@ def store(conn: sqlite3.Connection, account: PlaidAccount, now: datetime) -> Non
         """, (account.account_id, account.available_cents, now.isoformat(timespec="seconds")))
 
 
-def balances(conn: sqlite3.Connection) -> Balances | None:
-    """The latest Checking balance and what it splits into; None until one has been read."""
+def balances(conn: sqlite3.Connection, in_funds_cents: int) -> Balances | None:
+    """The latest Checking balance split by `in_funds_cents` (which the Funds module
+    works out: call funds.balances); None until a balance has been read."""
     row = conn.execute("SELECT available_cents, as_of FROM checking_balances ORDER BY as_of DESC LIMIT 1").fetchone()
     if row is None:
         return None
-    return Balances(checking_cents=row["available_cents"], as_of=row["as_of"], in_funds_cents=0)
+    return Balances(checking_cents=row["available_cents"], as_of=row["as_of"], in_funds_cents=in_funds_cents)

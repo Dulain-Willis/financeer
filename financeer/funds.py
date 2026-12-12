@@ -9,21 +9,29 @@ This module owns every Fund rule. Routes and templates only call it and show
 what it returns; they never decide anything about a Fund themselves.
 
 Its interface, as the spec grows it:
-- reading: `funds` (each Fund with its Current fund balance), and later
-  Available, per-month activity and the open notices;
-- commands: `create`, and later contribute, withdraw, change settings,
-  archive, restore, delete, answer a notice and undo. Each validates what the
-  owner typed and raises FundError, whose message is shown to the owner.
+- reading: `funds` (each Fund with its Current fund balance), `fund`,
+  `in_funds`, `available`, `balances`; later per-month activity and the open
+  notices;
+- commands: `create`, `contribute`, `withdraw`, `undo`; later change settings,
+  archive, restore, delete and answer a notice. Each validates what the owner
+  typed and raises FundError, whose message is shown to the owner.
 
-The Current fund balance is never stored: it is always derived from the
-Fund's history (ledger entries and the transactions in the Fund). Until the
-ledger exists (ticket #23) every Fund's history is empty, so it is $0.00.
+The Current fund balance is never stored. It is derived by `_walk`, which
+replays every Fund's history in time order: the fund ledger (the fund_entries
+table) and, from ticket #26, the transactions in the Fund. See "The walk" below.
 """
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime
 
-from financeer import categorization, db, money
-from financeer.categorization import FUND, CategoryError
+from financeer import categorization, checking, db, money
+from financeer.categorization import FUND, CategoryError, NotFound
+
+# Ledger entry kinds (fund_entries.kind).
+CONTRIBUTION = "contribution"  # a Fund contribution by hand, the starting amount too
+MONTHLY = "monthly"  # a Monthly fund contribution (#32)
+WITHDRAWAL = "withdrawal"  # a Fund withdrawal
+TARGET = "target"  # the Fund target from this moment on (amount_cents is the target)
 
 
 class FundError(CategoryError):
@@ -48,37 +56,222 @@ class Fund:
         """Progress toward the target, 0-100."""
         return max(0, min(100, self.balance_cents * 100 // self.target_cents))
 
+    @property
+    def room_cents(self) -> int:
+        """How much more fits before the Fund target."""
+        return max(0, self.target_cents - self.balance_cents)
+
+
+@dataclass(frozen=True)
+class Moved:
+    """A Fund contribution or Fund withdrawal that was made: what the toast says, and what its Undo undoes."""
+    entry_id: int
+    message: str
+
+
+# ---- reading -------------------------------------------------------------------
 
 def funds(conn: sqlite3.Connection) -> list[Fund]:
     """Funds that are not archived, in the order they were created."""
+    walked = _walk(conn)
     rows = conn.execute(
         "SELECT id, name, fund_target_cents, fund_monthly_cents FROM categories"
         " WHERE type = ? AND archived = 0 ORDER BY id", (FUND,)).fetchall()
-    return [Fund(r["id"], r["name"], r["fund_target_cents"], r["fund_monthly_cents"], _balance(conn, r["id"]))
+    return [Fund(r["id"], r["name"], r["fund_target_cents"], r["fund_monthly_cents"], walked[r["id"]].balance_cents)
             for r in rows]
 
 
-def create(conn: sqlite3.Connection, name: str, target: str, monthly: str = "") -> int:
-    """New fund: `name`, `target` and `monthly` are what the owner typed
-    ("1,000", "$12.50"; an empty `monthly` means none). Returns the Fund's id.
+def fund(conn: sqlite3.Connection, fund_id: int) -> Fund:
+    """One Fund that is not archived. Raises NotFound."""
+    found = next((f for f in funds(conn) if f.id == fund_id), None)
+    if found is None:
+        raise NotFound(fund_id)
+    return found
+
+
+def in_funds(conn: sqlite3.Connection) -> int:
+    """Every Current fund balance added up (archived Funds hold $0)."""
+    return sum(state.balance_cents for state in _walk(conn).values())
+
+
+def balances(conn: sqlite3.Connection) -> checking.Balances | None:
+    """Checking, In funds and Available; None until a Checking balance has been read."""
+    return checking.balances(conn, in_funds(conn))
+
+
+def available(conn: sqlite3.Connection) -> int | None:
+    """Available: the Checking balance minus every Current fund balance.
+    None until a Checking balance has been read."""
+    split = balances(conn)
+    return None if split is None else split.available_cents
+
+
+# ---- commands --------------------------------------------------------------------
+
+def create(conn: sqlite3.Connection, name: str, target: str, monthly: str = "", start: str = "",
+           now: datetime | None = None) -> int:
+    """New fund: `name`, `target`, `monthly` and `start` are what the owner typed
+    ("1,000", "$12.50"; an empty `monthly` means none, an empty `start` means $0).
+    The starting amount is a Fund contribution made at `now`. Returns the Fund's id.
     Raises FundError, and creates nothing, for a missing name or target, a name
-    any category already has, or an amount that is not one."""
+    any category already has, an amount that is not one, or a starting amount
+    above Available or above the target."""
     if not " ".join(name.split()):
         raise FundError("Enter a name for the fund.")
     target_cents = _amount(target, "Enter a target, like 1000.")
     if target_cents is None:
         raise FundError("Enter a target, like 1000.")
     monthly_cents = _amount(monthly, "Enter a monthly amount, like 100, or leave it empty.")
+    start_cents = _amount(start, "Enter a starting amount, like 200, or leave it empty.")
+    now = now or datetime.now()
     with db.transaction(conn):
         name = categorization.checked_name(conn, name)
-        return conn.execute(
+        if start_cents:
+            _check_available(conn, start_cents)
+            if start_cents > target_cents:
+                raise FundError("The starting amount is more than the target. Raise the target, or start with less.")
+        fund_id = conn.execute(
             "INSERT INTO categories (name, type, fund_target_cents, fund_monthly_cents) VALUES (?, ?, ?, ?)",
             (name, FUND, target_cents, monthly_cents)).lastrowid
+        _record(conn, fund_id, TARGET, target_cents, now)
+        if start_cents:
+            _record(conn, fund_id, CONTRIBUTION, start_cents, now)
+        return fund_id
 
 
-def _balance(conn: sqlite3.Connection, fund_id: int) -> int:
-    """The Current fund balance: derived from the Fund's history, never stored."""
-    return 0  # no history can exist yet: the ledger arrives with Fund contributions (#23)
+def contribute(conn: sqlite3.Connection, fund_id: int, amount: str, now: datetime) -> Moved:
+    """A Fund contribution of `amount` (as typed) from Available. Raises FundError
+    above Available, or past the Fund target (#24 will ask instead)."""
+    cents = _amount(amount, "Enter an amount, like 50.")
+    if cents is None:
+        raise FundError("Enter an amount, like 50.")
+    with db.transaction(conn):
+        target = fund(conn, fund_id)
+        _check_available(conn, cents)
+        if cents > target.room_cents:
+            raise FundError(f"{target.name} has {money.unsigned(target.balance_cents)} of its "
+                            f"{money.unsigned(target.target_cents)} target: only "
+                            f"{money.unsigned(target.room_cents)} more fits.")
+        entry_id = _record(conn, fund_id, CONTRIBUTION, cents, now)
+    return Moved(entry_id, f"Contributed {money.unsigned(cents)} to {target.name}.")
+
+
+def withdraw(conn: sqlite3.Connection, fund_id: int, amount: str, now: datetime) -> Moved:
+    """A Fund withdrawal of `amount` (as typed) back into Available. Raises FundError above the balance."""
+    cents = _amount(amount, "Enter an amount, like 50.")
+    if cents is None:
+        raise FundError("Enter an amount, like 50.")
+    with db.transaction(conn):
+        source = fund(conn, fund_id)
+        if cents > source.balance_cents:
+            raise FundError(f"{source.name} only has {money.unsigned(source.balance_cents)}.")
+        entry_id = _record(conn, fund_id, WITHDRAWAL, cents, now)
+    return Moved(entry_id, f"Withdrew {money.unsigned(cents)} from {source.name} into Available.")
+
+
+def undo(conn: sqlite3.Connection, entry_id: int) -> str:
+    """Undo a Fund contribution or Fund withdrawal (the toast's Undo): its entry
+    leaves the history, so every balance is as if it never happened. Returns the
+    toast's message. Raises NotFound for anything else, and FundError when
+    Available can no longer cover a withdrawal's money going back into the Fund."""
+    with db.transaction(conn):
+        entry = conn.execute("SELECT kind, amount_cents FROM fund_entries WHERE id = ? AND kind IN (?, ?)",
+                             (entry_id, CONTRIBUTION, WITHDRAWAL)).fetchone()
+        if entry is None:
+            raise NotFound(entry_id)
+        if entry["kind"] == WITHDRAWAL:
+            _check_available(conn, entry["amount_cents"])
+        conn.execute("DELETE FROM fund_entries WHERE id = ?", (entry_id,))
+    return "Contribution undone" if entry["kind"] == CONTRIBUTION else "Withdrawal undone"
+
+
+# ---- the walk --------------------------------------------------------------------
+#
+# Every balance comes from replaying history, so recategorizing, sync changes,
+# removals and Undo all re-derive with no extra code paths.
+#
+#   _history  gathers every event of every Fund, in time order (`at`, then `seq`).
+#             Now: ledger entries. #26 adds the transactions in a Fund (pending
+#             ones too), as events of kind "transaction" with signed cents.
+#   _walk     starts each Fund at $0 under its first target and applies each
+#             event with the step for its kind (`_STEPS`), giving a `_State`
+#             per Fund. `until` stops it at a moment (a month's end, #36).
+#   steps     are where the rules live: a "target" event sets the target in
+#             effect from then on; contributions add, withdrawals take away.
+#             #27 makes a transaction step stop the balance at $0 and count the
+#             rest in `_State` as an overflow against Available; #29/#30 make it
+#             add only up to the target in effect (the excess stays in
+#             Available) unless a "raise the target" answer was recorded; #35
+#             adds an archive event after which every step passes through ($0).
+#
+# The commands check their rules against the walk's result *before* recording
+# an entry, so entries the owner makes never need clamping; only events the
+# owner does not control (transactions) are clamped by the steps.
+
+@dataclass(frozen=True)
+class _Event:
+    """One thing in a Fund's history, as the walk sees it."""
+    at: str  # ISO time it happened
+    seq: int  # order among events at the same time
+    fund_id: int
+    kind: str  # a key of _STEPS
+    cents: int  # an entry's amount (always positive; the kind gives its direction)
+
+
+@dataclass
+class _State:
+    """One Fund partway through the walk."""
+    target_cents: int  # the Fund target in effect at this point
+    balance_cents: int = 0
+
+
+def _history(conn: sqlite3.Connection, until: str | None = None) -> list[_Event]:
+    """Every Fund's history in the order it happened, up to `until` (ISO time, inclusive)."""
+    rows = conn.execute(
+        "SELECT id, fund_id, kind, amount_cents, at FROM fund_entries WHERE ? IS NULL OR at <= ?"
+        " ORDER BY at, id", (until, until)).fetchall()
+    return [_Event(r["at"], r["id"], r["fund_id"], r["kind"], r["amount_cents"]) for r in rows]
+
+
+def _walk(conn: sqlite3.Connection, until: str | None = None) -> dict[int, _State]:
+    """Every Fund's state (archived ones too) after its history up to `until` (None: everything so far)."""
+    states = {r["id"]: _State(r["fund_target_cents"])
+              for r in conn.execute("SELECT id, fund_target_cents FROM categories WHERE type = ?", (FUND,))}
+    for event in _history(conn, until):
+        _STEPS[event.kind](states[event.fund_id], event)
+    return states
+
+
+def _set_target(state: _State, event: _Event) -> None:
+    state.target_cents = event.cents
+
+
+def _put_in(state: _State, event: _Event) -> None:
+    state.balance_cents += event.cents
+
+
+def _take_out(state: _State, event: _Event) -> None:
+    state.balance_cents -= event.cents
+
+
+_STEPS = {TARGET: _set_target, CONTRIBUTION: _put_in, MONTHLY: _put_in, WITHDRAWAL: _take_out}
+
+
+# ---- helpers ---------------------------------------------------------------------
+
+def _record(conn: sqlite3.Connection, fund_id: int, kind: str, cents: int, now: datetime) -> int:
+    """Add an entry to the fund ledger. Returns its id."""
+    return conn.execute("INSERT INTO fund_entries (fund_id, kind, amount_cents, at) VALUES (?, ?, ?, ?)",
+                        (fund_id, kind, cents, now.isoformat(timespec="microseconds"))).lastrowid
+
+
+def _check_available(conn: sqlite3.Connection, cents: int) -> None:
+    """Refuse to set aside `cents` when Available cannot cover it."""
+    free = available(conn)
+    if free is None:
+        raise FundError("Available isn't known yet: refresh to read your Checking balance first.")
+    if cents > free:
+        raise FundError(f"Only {money.unsigned(max(free, 0))} is available.")
 
 
 def _amount(text: str, refusal: str) -> int | None:
