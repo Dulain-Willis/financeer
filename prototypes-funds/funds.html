@@ -1,0 +1,175 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Funds - financeer prototype</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<link href="assets/app.css" rel="stylesheet"></head><body>
+<div id="top"></div>
+<main class="container-fluid px-4 py-4">
+  <div class="d-flex align-items-center gap-3 mb-1">
+    <h1 class="h4 m-0">Funds</h1>
+    <button class="btn btn-dark btn-sm ms-auto" onclick="openNew()"><i class="bi bi-plus-lg"></i> New fund</button>
+  </div>
+  <p class="text-muted small mb-3" id="summary"></p>
+  <div id="list"></div>
+  <details class="mt-4"><summary class="text-muted">Archived funds (1)</summary>
+    <div class="card mt-2"><ul class="list-group list-group-flush" id="archived"></ul></div></details>
+  <p class="text-muted small mt-4">Contributions come out of Available. Withdrawals go back into Available. Nothing moves at the bank.</p>
+</main>
+
+<!-- One modal, its body swapped per action -->
+<div class="modal fade" id="m" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title" id="mt"></h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body" id="mb"></div>
+  <div class="modal-footer" id="mf"></div>
+</div></div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="assets/proto.js"></script>
+<script>
+var V = P.q('v', 'b');
+var modal;
+function top_() { document.getElementById('top').innerHTML = P.protoBar('2. The Funds page', [['b', 'Table (default)'], ['a', 'Cards (Settings option)']]) + P.navbar('funds'); }
+function find(id) { return P.funds.filter(function (f) { return f.id === id; })[0]; }
+function monthlyText(f) {
+  if (!f.monthly) return '<span class="text-muted">No monthly contribution</span>';
+  if (f.bal >= f.target) return '<span class="text-muted">+' + P.money(f.monthly) + ' on the 1st &middot; paused, target reached</span>';
+  return '+' + P.money(f.monthly) + ' on the 1st';
+}
+function actions(f, small) {
+  var s = small ? ' btn-sm' : '';
+  return '<button class="btn btn-outline-primary' + s + '" onclick="openContribute(\'' + f.id + '\')">Contribute</button>' +
+    '<button class="btn btn-outline-secondary' + s + '" onclick="openWithdraw(\'' + f.id + '\')"' + (f.bal ? '' : ' disabled') + '>Withdraw</button>' +
+    '<div class="dropdown d-inline-block"><button class="btn btn-link text-dark' + s + '" data-bs-toggle="dropdown"><i class="bi bi-three-dots"></i></button><ul class="dropdown-menu dropdown-menu-end">' +
+    '<li><a class="dropdown-item" href="#" onclick="openHistory(\'' + f.id + '\')">History</a></li>' +
+    '<li><a class="dropdown-item" href="#" onclick="openSettings(\'' + f.id + '\')">Settings</a></li></ul></div>';
+}
+function render() {
+  top_();
+  document.getElementById('summary').innerHTML = P.money(P.fundTotal()) + ' set aside in ' + P.funds.length + ' funds &middot; ' + P.money(P.available()) + ' Available';
+  var h = '';
+  if (V === 'a') {
+    h = '<div class="row g-3">' + P.funds.map(function (f) {
+      var full = f.bal >= f.target;
+      return '<div class="col-md-6 col-xl-3"><div class="card fund-card h-100"><div class="card-body d-flex flex-column">' +
+        '<div class="d-flex justify-content-between"><b>' + P.esc(f.name) + '</b>' + (full ? '<span class="badge text-bg-success">Full</span>' : '') + '</div>' +
+        '<div class="bal mt-2">' + P.money(f.bal) + '</div><div class="small text-muted mb-2">of ' + P.money(f.target) + ' target</div>' +
+        P.fundBar(f) + '<div class="small mt-2 mb-3">' + monthlyText(f) + '</div>' +
+        '<div class="mt-auto d-flex gap-2">' + actions(f, true) + '</div></div></div></div>';
+    }).join('') + '</div>';
+  } else {
+    h = '<div class="card"><table class="table mb-0 align-middle"><thead><tr><th>Fund</th><th style="width:28%">Toward target</th><th class="text-end">Balance</th><th class="text-end">Target</th><th>Monthly</th><th></th></tr></thead><tbody>' +
+      P.funds.map(function (f) {
+        return '<tr><td><b>' + P.esc(f.name) + '</b>' + (f.bal >= f.target ? ' <span class="badge text-bg-success">Full</span>' : '') + '</td><td>' + P.fundBar(f) + '</td>' +
+          '<td class="text-end amount fw-bold">' + P.money(f.bal) + '</td><td class="text-end amount">' + P.money(f.target) + '</td><td class="small">' + monthlyText(f) + '</td>' +
+          '<td class="text-end text-nowrap"><div class="d-inline-flex gap-2 align-items-center">' + actions(f, true) + '</div></td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+  document.getElementById('list').innerHTML = h;
+  document.getElementById('archived').innerHTML = P.archived.map(function (f) {
+    return '<li class="list-group-item d-flex align-items-center"><span class="flex-grow-1">' + P.esc(f.name) + ' <span class="small text-muted">archived Jan 2026 &middot; $0.00</span></span><button class="btn btn-sm btn-outline-dark" onclick="P.toast(\'Restored at $0.00. Contribute to put money back in.\', true)">Restore</button></li>';
+  }).join('');
+}
+function show(title, body, foot) {
+  document.getElementById('mt').innerHTML = title; document.getElementById('mb').innerHTML = body; document.getElementById('mf').innerHTML = foot;
+  modal = modal || new bootstrap.Modal(document.getElementById('m')); modal.show();
+  var i = document.querySelector('#mb input'); if (i) setTimeout(function () { i.focus(); }, 300);
+}
+function amt(id) { return parseFloat((document.getElementById(id).value || '0').replace(/[$,]/g, '')) || 0; }
+function err(msg) { document.getElementById('err').innerHTML = msg; }
+
+function openContribute(id) {
+  var f = find(id);
+  show('Contribute to ' + P.esc(f.name),
+    '<label class="form-label">Amount</label><div class="input-group"><span class="input-group-text">$</span><input id="a" class="form-control" inputmode="decimal" placeholder="0.00"></div>' +
+    '<div class="form-text">' + P.money(P.available()) + ' Available &middot; ' + P.esc(f.name) + ' has ' + P.money(f.bal) + ' of ' + P.money(f.target) + '</div><div id="err" class="text-danger small mt-2"></div>',
+    '<button class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" onclick="doContribute(\'' + id + '\')">Contribute</button>');
+}
+function doContribute(id) {
+  var f = find(id), a = amt('a');
+  if (a <= 0) return err('Type an amount.');
+  if (a > P.available()) return err('Only ' + P.money(P.available()) + ' is available.');
+  if (f.bal + a > f.target) {
+    var fit = f.target - f.bal;
+    show('That would go past ' + P.esc(f.name) + '’s target',
+      '<p>' + P.esc(f.name) + ' has ' + P.money(f.bal) + ' and its target is ' + P.money(f.target) + '. Adding ' + P.money(a) + ' would make it ' + P.money(f.bal + a) + '.</p>',
+      '<button class="btn btn-light" data-bs-dismiss="modal">Cancel</button>' +
+      (fit > 0 ? '<button class="btn btn-outline-primary" onclick="finish(\'' + id + '\',' + fit + ')">Add only ' + P.money(fit) + ' (up to target)</button>' : '') +
+      '<button class="btn btn-primary" onclick="raise(\'' + id + '\',' + a + ')">Raise target to ' + P.money(f.bal + a) + '</button>');
+    return;
+  }
+  finish(id, a);
+}
+function raise(id, a) { var f = find(id); f.target = f.bal + a; finish(id, a); }
+function finish(id, a) { var f = find(id); f.bal += a; modal.hide(); render(); P.toast('Contributed ' + P.money(a) + ' to ' + P.esc(f.name) + '.', true); }
+
+function openWithdraw(id) {
+  var f = find(id);
+  show('Withdraw from ' + P.esc(f.name),
+    '<label class="form-label">Amount</label><div class="input-group"><span class="input-group-text">$</span><input id="a" class="form-control" inputmode="decimal" value="' + f.bal.toFixed(2) + '"></div>' +
+    '<div class="form-text">Goes back into Available. ' + P.esc(f.name) + ' has ' + P.money(f.bal) + '.</div><div id="err" class="text-danger small mt-2"></div>',
+    '<button class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" onclick="doWithdraw(\'' + id + '\')">Withdraw</button>');
+}
+function doWithdraw(id) {
+  var f = find(id), a = amt('a');
+  if (a <= 0) return err('Type an amount.');
+  if (a > f.bal) return err(P.esc(f.name) + ' only has ' + P.money(f.bal) + '.');
+  f.bal -= a; modal.hide(); render(); P.toast('Withdrew ' + P.money(a) + ' from ' + P.esc(f.name) + ' into Available.', true);
+}
+
+function openSettings(id) {
+  var f = find(id);
+  show(P.esc(f.name) + ' settings',
+    '<div class="mb-3"><label class="form-label">Name</label><input id="n" class="form-control" value="' + P.esc(f.name) + '"></div>' +
+    '<div class="mb-3"><label class="form-label">Target</label><div class="input-group"><span class="input-group-text">$</span><input id="t" class="form-control" value="' + f.target.toFixed(2) + '" oninput="targetHint(\'' + id + '\')"></div><div id="th" class="form-text"></div></div>' +
+    '<div class="mb-3"><label class="form-label">Monthly contribution <span class="text-muted">(optional)</span></label><div class="input-group"><span class="input-group-text">$</span><input id="mo" class="form-control" value="' + (f.monthly ? f.monthly.toFixed(2) : '') + '" placeholder="none"></div><div class="form-text">Added on the 1st of each month, never past the target.</div></div>' +
+    '<hr><div class="d-flex justify-content-between align-items-center"><div class="small text-muted">Done with this fund? Its ' + P.money(f.bal) + ' goes back to Available.</div><button class="btn btn-outline-danger btn-sm" onclick="archive(\'' + id + '\')">Archive</button></div>',
+    '<button class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" onclick="saveSettings(\'' + id + '\')">Save</button>');
+  targetHint(id);
+}
+function targetHint(id) {
+  var f = find(id), t = amt('t'), el = document.getElementById('th');
+  el.innerHTML = t < f.bal ? '<span class="text-warning-emphasis fw-semibold">Lower than the balance: ' + P.money(f.bal - t) + ' goes back to Available.</span>' : 'Monthly contributions stop once the balance reaches it.';
+}
+function saveSettings(id) {
+  var f = find(id), t = amt('t'), back = Math.max(0, f.bal - t);
+  f.target = t; f.bal = Math.min(f.bal, t); f.monthly = amt('mo'); f.name = document.getElementById('n').value;
+  modal.hide(); render(); P.toast('Saved.' + (back ? ' ' + P.money(back) + ' went back to Available.' : ''), true);
+}
+function archive(id) {
+  var f = find(id), b = f.bal; P.funds.splice(P.funds.indexOf(f), 1); P.archived.push(f);
+  modal.hide(); render(); P.toast('Archived ' + P.esc(f.name) + '. ' + P.money(b) + ' went back to Available.', true);
+}
+
+function openHistory(id) {
+  var f = find(id);
+  var rows = [
+    ['Dec 5', 'Contribution', 500], ['Dec 1', 'Monthly contribution', 100],
+    ['Nov 18', 'Firestone Auto Care (transaction)', -800], ['Nov 18', '↳ Car only had $500, so $300 came out of Available', null],
+    ['Nov 1', 'Monthly contribution', 100], ['Oct 12', 'Contribution', 300], ['Oct 1', 'Monthly contribution', 100],
+  ];
+  show(P.esc(f.name) + ' history',
+    '<ul class="list-unstyled hist mb-0">' + rows.map(function (r) {
+      return '<li class="d-flex py-1 border-bottom"><span class="text-muted" style="width:64px">' + r[0] + '</span><span class="flex-grow-1 ' + (r[2] == null ? 'small text-muted' : '') + '">' + r[1] + '</span>' +
+        (r[2] == null ? '' : '<span class="amount ' + (r[2] > 0 ? 'text-success' : '') + '">' + (r[2] > 0 ? '+' : '') + P.money(r[2]) + '</span>') + '</li>';
+    }).join('') + '</ul><div class="small text-muted mt-2">Shows the last 6 months. Read-only: to change your mind, Withdraw or Contribute.</div>',
+    '<button class="btn btn-light" data-bs-dismiss="modal">Close</button>');
+}
+
+function openNew() {
+  show('New fund',
+    '<div class="mb-3"><label class="form-label">Name</label><input id="n" class="form-control" placeholder="e.g. Car, Christmas, Emergency"></div>' +
+    '<div class="mb-3"><label class="form-label">Target</label><div class="input-group"><span class="input-group-text">$</span><input id="t" class="form-control" placeholder="1,000.00"></div></div>' +
+    '<div class="mb-3"><label class="form-label">Monthly contribution <span class="text-muted">(optional)</span></label><div class="input-group"><span class="input-group-text">$</span><input id="mo" class="form-control" placeholder="none"></div><div class="form-text">Starts on the next 1st.</div></div>' +
+    '<div class="mb-1"><label class="form-label">Start with <span class="text-muted">(optional)</span></label><div class="input-group"><span class="input-group-text">$</span><input id="s" class="form-control" placeholder="0.00"></div><div class="form-text">Comes out of Available now. ' + P.money(P.available()) + ' Available.</div></div><div id="err" class="text-danger small"></div>',
+    '<button class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" onclick="doNew()">Create fund</button>');
+}
+function doNew() {
+  var n = document.getElementById('n').value.trim(), t = amt('t'), s = amt('s');
+  if (!n) return err('Give it a name.'); if (t <= 0) return err('Set a target.');
+  if (s > P.available()) return err('Only ' + P.money(P.available()) + ' is available.');
+  if (s > t) return err('The starting amount is more than the target. Raise the target, or start with less.');
+  P.funds.push({ id: 'f' + Date.now(), name: n, bal: s, target: t, monthly: amt('mo') });
+  modal.hide(); render(); P.toast('Created ' + P.esc(n) + '.', true);
+}
+render();
+</script>
+</body></html>

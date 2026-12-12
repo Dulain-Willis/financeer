@@ -1,0 +1,18 @@
+{# What every dialog shares: its header (title and close button) and its footer (Cancel, then the
+   dialog's own buttons). Loaded dialogs go into base.html's #dialog, whose title id is "dialog-title". #}
+{% macro header(title, title_id="dialog-title") -%}
+<div class="modal-header"><h5 class="modal-title" id="{{ title_id }}" data-field="title">{{ title }}</h5>
+  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+{%- endmacro %}
+
+{# `cancel` is the label of the button that just closes it (none: no such button). #}
+{% macro footer(cancel="Cancel") -%}
+<div class="modal-footer">
+  {%- if cancel %}
+  <button type="button" class="btn btn-light" data-bs-dismiss="modal">{{ cancel }}</button>
+  {%- endif %}
+  {%- if caller %}
+  {{ caller() }}
+  {%- endif %}
+</div>
+{%- endmacro %}

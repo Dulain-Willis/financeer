@@ -31,3 +31,12 @@ def unsigned(cents: int) -> str:
     """An amount with no direction sign: 145000 -> '$1,450.00'; below zero (more
     refunded than spent) -> '-$20.00'."""
     return signed(cents).lstrip("+")
+
+
+def for_input(cents: int | None) -> str:
+    """An amount as plain dollars for an amount field, ready to edit: 25000 -> '250.00',
+    123456 -> '1234.56' (no $ or commas); None -> '' (an empty field)."""
+    if cents is None:
+        return ""
+    whole, rest = divmod(abs(cents), 100)
+    return f"{'-' if cents < 0 else ''}{whole}.{rest:02d}"

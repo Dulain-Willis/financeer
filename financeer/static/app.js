@@ -16,14 +16,17 @@ document.addEventListener("htmx:beforeSwap", function (event) {
 
 var toastTimers = [];
 var toastUndoUrl = null;
+var toastUndoTarget = null;
 
 // `toast` is {message}, plus `undo` (a URL) after a change that can be undone,
-// or `brief` after an Undo: then it fades out quickly.
+// or `brief` after an Undo: then it fades out quickly. The Undo response
+// replaces the element whose id is `undo_target` (default: the transaction list). (Not `target`: htmx would dispatch the event there.)
 function showToast(toast) {
   var element = document.getElementById("toast");
   var undoButton = element.querySelector(".toast-undo");
   element.querySelector(".toast-message").textContent = toast.message;
   toastUndoUrl = toast.undo || null;
+  toastUndoTarget = toast.undo_target || null;
   undoButton.classList.toggle("d-none", !toastUndoUrl);
   element.classList.remove("d-none", "fade-out");
   toastTimers.forEach(clearTimeout);
@@ -42,11 +45,18 @@ function hideToast() {
 document.body.addEventListener("showToast", function (event) { showToast(event.detail); });
 document.getElementById("toast").querySelector(".toast-close").addEventListener("click", hideToast);
 document.getElementById("toast").querySelector(".toast-undo").addEventListener("click", async function () {
-  var url = toastUndoUrl;
+  var url = toastUndoUrl, target = toastUndoTarget;
   hideToast();
   var response = await fetch(url, { method: "POST", headers: { "HX-Request": "true" } });
+  if (response.status === 409) return showToast({ message: await response.text() });  // refused: says why
   if (!response.ok) return;
-  replaceTransactionList(await response.text());
+  if (target) {
+    var element = document.getElementById(target);
+    element.innerHTML = await response.text();
+    htmx.process(element);
+  } else {
+    replaceTransactionList(await response.text());
+  }
   runTriggers(response);
 });
 
@@ -128,11 +138,21 @@ async function chooseCategory(transactionUrl, listQuery, fields) {
     if (!scope) return "";  // cancelled
   }
   var action = fields.category_id ? "/category?" : "/new-category?";
-  var response = await fetch(transactionUrl + action + listQuery, {
-    method: "POST",
-    headers: { "HX-Request": "true" },
-    body: new URLSearchParams(Object.assign({ scope: scope }, fields)),
-  });
+  var answers = {};
+  var response;
+  for (;;) {
+    response = await fetch(transactionUrl + action + listQuery, {
+      method: "POST",
+      headers: { "HX-Request": "true" },
+      body: new URLSearchParams(Object.assign({ scope: scope }, fields, answers)),
+    });
+    // A Funds popup first (e.g. the overspend popup): nothing has changed yet.
+    if (response.status !== 409 || !response.headers.get("Fund-Question")) break;
+    closePopover();
+    var answer = await askFundQuestion(await response.text());
+    if (!answer) return "";  // cancelled: nothing changes
+    Object.assign(answers, answer);
+  }
   if (!response.ok) {
     var why = (await response.text()) || "Something went wrong.";
     if (!popover) showToast({ message: why });
@@ -171,6 +191,40 @@ function askScope(html) {
     modal.show();
   });
 }
+
+// Shows a Funds popup (HTML from the server: the whole .modal-content) in the
+// shared dialog, centred. Each `[data-answer]` button answers it with its
+// name=value. Resolves to {name: value}, or null when cancelled.
+function askFundQuestion(html) {
+  var modalElement = sharedDialog.element, modal = sharedDialog.modal;
+  var content = modalElement.querySelector(".modal-content");
+  modalElement.querySelector(".modal-dialog").classList.add("modal-dialog-centered");
+  content.innerHTML = html;
+  return new Promise(function (resolve) {
+    var answer = null;
+    content.querySelectorAll("[data-answer]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        answer = {};
+        answer[button.name] = button.value;
+        modal.hide();
+      });
+    });
+    modalElement.addEventListener("hidden.bs.modal", function () { resolve(answer); }, { once: true });
+    modal.show();
+  });
+}
+
+// htmx posts (the "Use <suggestion>" button) can get a Funds popup too: ask
+// it, then post again with the answer.
+document.addEventListener("htmx:beforeSwap", async function (event) {
+  var xhr = event.detail.xhr;
+  if (xhr.status !== 409 || !xhr.getResponseHeader("Fund-Question")) return;
+  event.detail.shouldSwap = false;
+  event.detail.isError = false;
+  var config = event.detail.requestConfig;
+  var answer = await askFundQuestion(xhr.responseText);
+  if (answer) htmx.ajax(config.verb.toUpperCase(), config.path, { target: event.detail.target, values: answer });
+});
 
 // ---- the category dropdown ------------------------------------------------------
 
@@ -354,4 +408,88 @@ document.addEventListener("click", function (event) {
   newGroup.querySelector("input").value = "";
   newGroup.classList.add("d-none");
   select.classList.remove("d-none");
+});
+
+// ---- the shared dialog (base.html #dialog) ----------------------------------------
+// Contribute, Withdraw, a Fund's Settings and History, a banner's dialog (like short
+// on the 1st's Decide), Cover from a fund: a button loads the content (hx-get into
+// "#dialog .modal-content"), then it opens. The Funds popups use it too (askFundQuestion).
+var sharedDialog = (function () {
+  var element = document.getElementById("dialog");
+  var modal = bootstrap.Modal.getOrCreateInstance(element);
+  if (element.hasAttribute("data-open")) modal.show();  // a refused plain post
+  document.addEventListener("htmx:afterSwap", function (event) {
+    if (event.detail.target.closest("#dialog") && event.detail.requestConfig.verb === "get") modal.show();
+  });
+  document.addEventListener("htmx:afterSettle", addUpSplit);  // a loaded or refused-and-shown-again split
+  element.addEventListener("shown.bs.modal", function () {
+    var first = element.querySelector("input:not([type=hidden])");
+    if (first) first.select();
+  });
+  element.addEventListener("hidden.bs.modal", function () {
+    element.querySelector(".modal-dialog").classList.remove("modal-dialog-centered");  // only the popups are centred
+  });
+  return { element: element, modal: modal };
+})();
+
+// ---- Funds page: the New fund dialog ----------------------------------------------
+
+// A fund was created, or a Fund changed: close the dialogs and empty New fund for the next one.
+document.body.addEventListener("fundSaved", function () {
+  sharedDialog.modal.hide();
+  var dialog = document.getElementById("new-fund");
+  if (!dialog) return;
+  bootstrap.Modal.getOrCreateInstance(dialog).hide();
+  var form = document.getElementById("new-fund-form");
+  form.querySelectorAll("input").forEach(function (input) { input.value = ""; });  // reset() would bring back a refused attempt
+  form.querySelector("[data-field=error]").textContent = "";
+});
+(function () {
+  var dialog = document.getElementById("new-fund");
+  if (!dialog) return;
+  if (dialog.hasAttribute("data-open")) bootstrap.Modal.getOrCreateInstance(dialog).show();  // a refused plain post
+  dialog.addEventListener("shown.bs.modal", function () { document.getElementById("fund-name").focus(); });
+})();
+
+// A dialog's answer changed money, so every number on the page may be stale:
+// reload, then show the toast (kept across the reload in sessionStorage).
+document.body.addEventListener("reloadWithToast", function (event) {
+  // Only the message: htmx adds the requesting element to the detail, which can't be stored.
+  sessionStorage.setItem("toastAfterReload", JSON.stringify({ message: event.detail.message }));
+  location.reload();
+});
+(function () {
+  var stored = sessionStorage.getItem("toastAfterReload");
+  if (!stored) return;
+  sessionStorage.removeItem("toastAfterReload");
+  showToast(JSON.parse(stored));
+})();
+
+// A split dialog (form[data-split], data-available in cents): the total of its
+// amounts against Available as they are typed; saving waits until it fits.
+function addUpSplit() {
+  var form = document.querySelector("form[data-split]");
+  if (!form) return;
+  var cents = 0, bad = false;
+  form.querySelectorAll("[data-split-amount]").forEach(function (input) {
+    var text = input.value.replace(/[$,\s]/g, "");
+    if (!text) return;
+    if (!/^\d*(\.\d{0,2})?$/.test(text)) { bad = true; return; }
+    cents += Math.round(parseFloat(text || "0") * 100);
+  });
+  var available = parseInt(form.dataset.available, 10);
+  var fits = !bad && cents <= available;
+  var hint = form.querySelector("[data-split-total]");
+  hint.className = "small mt-2 " + (fits ? "text-muted" : "text-danger");
+  hint.textContent = bad ? "Enter amounts like 50.00."
+    : "Total " + dollars(cents) + " of " + dollars(available) + " Available" + (fits ? "" : ": lower some amounts");
+  form.querySelector("button[value=split]").disabled = !fits;
+}
+function dollars(cents) {
+  var sign = cents < 0 ? "-" : "";
+  cents = Math.abs(cents);
+  return sign + "$" + Math.floor(cents / 100).toLocaleString("en-US") + "." + String(cents % 100).padStart(2, "0");
+}
+document.addEventListener("input", function (event) {
+  if (event.target.matches("form[data-split] [data-split-amount]")) addUpSplit();
 });

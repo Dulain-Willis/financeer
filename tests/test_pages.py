@@ -6,6 +6,7 @@ import pytest
 PAGES = {
     "/": "Budget",
     "/transactions": "Transactions",
+    "/funds": "Funds",
     "/categories": "Categories",
     "/settings": "Settings",
 }
@@ -32,4 +33,4 @@ def test_each_page_renders_with_navigation_in_order(client, path, title):
     response = client.get(path)
     assert response.status_code == 200
     assert f">{title}</h1>" in response.text
-    assert nav_labels(response.text) == ["Budget", "Transactions", "Categories", "Settings"]
+    assert nav_labels(response.text) == ["Budget", "Transactions", "Funds", "Categories", "Settings"]

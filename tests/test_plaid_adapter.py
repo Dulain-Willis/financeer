@@ -87,3 +87,21 @@ def test_an_unreachable_plaid_is_a_plaid_error_without_the_keys(monkeypatch):
         adapter().sync_transactions("access-fake", "")
     assert raised.value.error_code == "PLAID_UNREACHABLE"
     assert FAKE_SECRET not in str(raised.value) and "access-fake" not in str(raised.value)
+
+
+def test_accounts_come_from_the_free_cached_accounts_call_with_exact_available_balances(plaid_calls):
+    calls, replies = plaid_calls
+    replies["/accounts/get"] = (200, {"accounts": [
+        {"account_id": "acc-chk", "type": "depository", "subtype": "checking",
+         "balances": {"available": 4210.55, "current": 4500.10}},
+        {"account_id": "acc-sav", "type": "depository", "subtype": "savings",
+         "balances": {"available": None, "current": 10}},
+    ]})
+
+    checking, savings = adapter().get_accounts("access-fake")
+
+    url, body = calls[-1]
+    assert url == "https://sandbox.plaid.com/accounts/get"
+    assert body["access_token"] == "access-fake"
+    assert (checking.account_id, checking.subtype, checking.available_cents) == ("acc-chk", "checking", 421055)
+    assert savings.available_cents is None

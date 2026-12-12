@@ -14,6 +14,7 @@ import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 
+from financeer import app_settings
 from financeer.app import create_app
 from tests.fakes import FakePlaid
 
@@ -40,9 +41,30 @@ def fake_plaid():
 
 
 @pytest.fixture
-def app(db_path, fake_plaid):
-    return create_app(db_path=db_path, plaid=fake_plaid, access_token=FAKE_ACCESS_TOKEN,
-                      clock=lambda: NOW)
+def funds_layout():
+    """The Funds layout setting the app starts with. A Funds test module runs every test
+    in both layouts by importing `both_funds_layouts`, which overrides it."""
+    return app_settings.TABLE
+
+
+@pytest.fixture(name="funds_layout", params=app_settings.FUNDS_LAYOUTS)
+def both_funds_layouts(request):
+    """Every test in the module that imports this runs once per Funds layout (table, cards)."""
+    return request.param
+
+
+def use_funds_layout(app, layout: str) -> None:
+    """Choose the Funds layout on the app's Settings page, as the owner would."""
+    with TestClient(app) as c:
+        c.post("/settings/funds-layout", data={"layout": layout}).raise_for_status()
+
+
+@pytest.fixture
+def app(db_path, fake_plaid, funds_layout):
+    app = create_app(db_path=db_path, plaid=fake_plaid, access_token=FAKE_ACCESS_TOKEN,
+                     clock=lambda: NOW)
+    use_funds_layout(app, funds_layout)
+    return app
 
 
 @pytest.fixture

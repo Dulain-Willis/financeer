@@ -48,16 +48,30 @@ def migrate(db_path: Path) -> None:
     conn = connect(db_path)
     try:
         applied = _applied_migrations(conn)
+        # Foreign keys are off while a file runs, so a file can rebuild a table
+        # (new table, copy, drop, rename: how SQLite changes a CHECK constraint)
+        # without the drop deleting or nulling the rows that point at it. They
+        # are checked before the file commits.
+        conn.execute("PRAGMA foreign_keys = OFF")
         for number, sql_file in _migration_files():
             if number in applied:
                 continue
             # One transaction per file: a broken file leaves the database as it was.
-            conn.executescript(
-                f"BEGIN;\n{sql_file.read_text()}\n"
-                f"INSERT INTO applied_migrations (number) VALUES ({number});\nCOMMIT;"
-            )
+            before = _foreign_key_problems(conn)
+            conn.executescript(f"BEGIN;\n{sql_file.read_text()}\n")
+            broken = _foreign_key_problems(conn) - before
+            if broken:
+                conn.rollback()
+                raise RuntimeError(f"migration {sql_file.name} breaks foreign keys: {sorted(broken)}")
+            conn.execute("INSERT INTO applied_migrations (number) VALUES (?)", (number,))
+            conn.commit()
     finally:
         conn.close()
+
+
+def _foreign_key_problems(conn: sqlite3.Connection) -> set[tuple]:
+    """Rows pointing at a row that does not exist (only new ones stop a migration)."""
+    return {tuple(r) for r in conn.execute("PRAGMA foreign_key_check")}
 
 
 def _applied_migrations(conn: sqlite3.Connection) -> set[int]:

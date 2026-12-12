@@ -1,0 +1,93 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Budget - financeer prototype</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<link href="assets/app.css" rel="stylesheet"></head><body>
+<div id="top"></div>
+<main class="container-fluid px-4 py-4" id="app"></main>
+<script src="assets/proto.js"></script>
+<script>
+var V = P.q('v', 'a'), M = P.q('month', 'dec');
+// Fake month data. Each fund: start of month, added (monthly + contributions), withdrawn, spent (net of refunds), end.
+var data = {
+  dec: { label: 'December 2026', current: true, in: 3200, out: 2585, fundSpent: 200,
+    funds: [
+      { name: 'Car', start: 0, added: 600, withdrawn: 0, spent: 0, end: 600, target: 1000 },
+      { name: 'Emergency', start: 5000, added: 0, withdrawn: 0, spent: 0, end: 5000, target: 5000, note: 'Full: monthly paused' },
+      { name: 'Christmas', start: 400, added: 250, withdrawn: 0, spent: 200, end: 450, target: 600 },
+      { name: 'Vacation', start: 0, added: 0, withdrawn: 0, spent: 0, end: 0, target: 1500 },
+    ] },
+  nov: { label: 'November 2026', current: false, in: 3200, out: 3310, fundSpent: 800,
+    funds: [
+      { name: 'Car', start: 400, added: 100, withdrawn: 0, spent: 800, end: 0, target: 1000, over: 300 },
+      { name: 'Emergency', start: 4800, added: 200, withdrawn: 0, spent: 0, end: 5000, target: 5000 },
+      { name: 'Christmas', start: 350, added: 50, withdrawn: 0, spent: 0, end: 400, target: 600 },
+      { name: 'Vacation', start: 0, added: 0, withdrawn: 0, spent: 0, end: 0, target: 1500 },
+    ] },
+};
+var groups = [
+  ['Needs', [['Rent', 1925, 1925], ['Groceries', 210, 400], ['Gas', 60, 150]]],
+  ['Wants', [['Dining out', 140, 150], ['Shopping', 50, 100], ['Subscriptions', 0, 30]]],
+];
+function bar(s, p, lg) { var pct = Math.min(100, Math.round(s * 100 / p)); var c = s > p ? 'bar-over' : s >= .9 * p ? 'bar-warn' : 'bg-success'; return '<div class="progress' + (lg ? ' lg' : '') + '"><div class="progress-bar ' + c + '" style="width:' + pct + '%"></div></div>'; }
+function status(s, p) { return s > p ? '<span class="over-text">Over by ' + P.money(s - p) + '</span>' : '<span class="text-muted">' + P.money(p - s) + ' left</span>'; }
+function sign(n, plus) { return n ? (plus ? '+' : '−') + P.money(n) : '<span class="text-muted">&mdash;</span>'; }
+
+function fundsA(d) {
+  var endLabel = d.current ? 'Now' : 'End of month';
+  return '<h2 class="h5 mt-4 mb-2">Funds <a href="funds.html" class="small fw-normal ms-2">Manage funds</a></h2>' +
+    '<div class="card"><table class="table mb-0 align-middle"><thead><tr><th>Fund</th><th class="text-end">Start of month</th><th class="text-end">Added</th><th class="text-end">Spent</th><th class="text-end">' + endLabel + '</th><th style="width:22%">Toward target</th></tr></thead><tbody>' +
+    d.funds.map(function (f) {
+      return '<tr><td>' + f.name + (f.over ? ' <span class="badge text-bg-warning">overspent</span>' : '') + (f.note ? ' <span class="small text-muted">' + f.note + '</span>' : '') +
+        (f.over ? '<div class="small text-muted">' + P.money(f.over) + ' more than the fund had came out of Available</div>' : '') + '</td>' +
+        '<td class="text-end amount">' + P.money(f.start) + '</td><td class="text-end amount text-success">' + sign(f.added, true) + '</td><td class="text-end amount">' + sign(f.spent, false) + '</td>' +
+        '<td class="text-end amount fw-bold">' + P.money(f.end) + '</td><td>' + P.fundBar({ bal: f.end, target: f.target }) + '<div class="small text-muted">of ' + P.money(f.target) + '</div></td></tr>';
+    }).join('') + '</tbody></table></div>';
+}
+function fundsB(d) {
+  return '<h2 class="h5 mt-4 mb-2">Funds <a href="funds.html" class="small fw-normal ms-2">Manage funds</a></h2><div class="row g-3">' +
+    d.funds.map(function (f) {
+      var moves = [];
+      if (f.added) moves.push('<span class="text-success">+' + P.money(f.added) + ' added</span>');
+      if (f.spent) moves.push('−' + P.money(f.spent) + ' spent');
+      return '<div class="col-md-6 col-xl-3"><div class="card h-100' + (f.over ? ' border-warning' : '') + '"><div class="card-body">' +
+        '<div class="d-flex justify-content-between"><b>' + f.name + '</b><span class="amount fw-bold">' + P.money(f.end) + '</span></div>' +
+        '<div class="my-2">' + P.fundBar({ bal: f.end, target: f.target }) + '</div>' +
+        '<div class="small">' + (moves.length ? moves.join(' &middot; ') : '<span class="text-muted">No activity this month</span>') + '</div>' +
+        (f.over ? '<div class="small text-warning-emphasis mt-1"><i class="bi bi-exclamation-triangle-fill"></i> Overspent: ' + P.money(f.over) + ' came out of Available</div>' : '') +
+        '<div class="small text-muted mt-1">' + (d.current ? '' : 'Ended at ' + P.money(f.end) + ' &middot; ') + 'target ' + P.money(f.target) + '</div>' +
+        '</div></div></div>';
+    }).join('') + '</div>';
+}
+function moneyCards() {
+  var neg = !!P.q('neg'), checking = neg ? 5550 : P.checking, set = P.fundTotal(), avail = checking - set;
+  return '<div class="row g-3 mb-3">' +
+    '<div class="col-md-4"><div class="card money-card"><div class="card-body"><div class="text-muted small">Checking</div><div class="num">' + P.money(checking) + '</div><div class="small text-muted">as of today 12:00 AM</div></div></div></div>' +
+    '<div class="col-md-4"><div class="card money-card"><div class="card-body"><div class="text-muted small">In funds</div><div class="num text-muted">' + P.money(set) + '</div><div class="small"><a href="funds.html">See funds</a></div></div></div></div>' +
+    '<div class="col-md-4"><div class="card money-card' + (avail < 0 ? ' border-danger' : '') + '"><div class="card-body"><div class="text-muted small">Available</div><div class="num' + (avail < 0 ? ' neg-num' : '') + '">' + P.money(avail) + '</div><div class="small">' + (avail < 0 ? '<a href="notices.html" class="link-danger">Cover from a fund</a>' : 'Checking minus funds') + '</div></div></div></div></div>';
+}
+function render() {
+  var d = data[M];
+  document.getElementById('top').innerHTML = P.protoBar('3. Funds on the Budget page', [['a', 'Funds as a table (default)'], ['b', 'Funds as cards (Settings option)']]) + P.navbar('budget');
+  var monthOpts = [['dec', 'December 2026'], ['nov', 'November 2026']].map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === M ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('');
+  var h = '<div class="d-flex align-items-center gap-3 mb-3"><h1 class="h4 m-0">Budget</h1><select class="form-select w-auto" onchange="var u=new URL(location.href);u.searchParams.set(\'month\',this.value);location.search=u.search">' + monthOpts + '</select>' +
+    (d.current ? '<a class="small ms-auto" href="' + (P.q('neg') ? '?month=dec&v=' + V : '?month=dec&v=' + V + '&neg=1') + '">(prototype: ' + (P.q('neg') ? 'show normal' : 'show Available negative') + ')</a>' : '<span class="small text-muted">Past month: Checking and Available only show for today.</span>') + '</div>';
+  if (d.current) h += moneyCards();
+  var bs = 0, bp = 0; groups.forEach(function (g) { g[1].forEach(function (c) { bs += c[1]; bp += c[2]; }); });
+  h += '<div class="row g-3 mb-3">' +
+    '<div class="col-md-4"><div class="card money-card"><div class="card-body"><div class="text-muted small">Money in</div><div class="num amount-in">' + P.money(d.in) + '</div></div></div></div>' +
+    '<div class="col-md-4"><div class="card money-card"><div class="card-body"><div class="text-muted small">Money out</div><div class="num">' + P.money(d.out) + '</div><div class="small text-muted">includes ' + P.money(d.fundSpent) + ' spent from funds</div></div></div></div>' +
+    '<div class="col-md-4"><div class="card money-card"><div class="card-body"><div class="text-muted small">Spending budget (Spending categories only)</div><div class="num">' + P.money(bs) + ' <span class="fs-6 text-muted">of ' + P.money(bp) + '</span></div>' + bar(bs, bp) + '</div></div></div></div>';
+  h += '<div class="card mt-3"><table class="table mb-0 align-middle"><thead><tr><th>Category</th><th style="width:34%">Spent vs planned</th><th class="text-end">Spent</th><th class="text-end">Planned</th><th class="text-end">Status</th></tr></thead><tbody>';
+  groups.forEach(function (g) {
+    var s = 0, p = 0; g[1].forEach(function (c) { s += c[1]; p += c[2]; });
+    h += '<tr class="group-row"><td>' + g[0] + '</td><td>' + bar(s, p) + '</td><td class="text-end amount">' + P.money(s) + '</td><td class="text-end amount">' + P.money(p) + '</td><td class="text-end">' + status(s, p) + '</td></tr>';
+    g[1].forEach(function (c) { h += '<tr><td class="ps-4">' + c[0] + '</td><td>' + bar(c[1], c[2], true) + '</td><td class="text-end amount">' + P.money(c[1]) + '</td><td class="text-end amount">' + P.money(c[2]) + '</td><td class="text-end">' + status(c[1], c[2]) + '</td></tr>'; });
+  });
+  h += '</tbody></table></div>';
+  h += V === 'a' ? fundsA(d) : fundsB(d);
+  h += '<p class="text-muted small mt-4">Bars measure Spending categories only. Fund spending counts in Money out but never in a budget bar. Money in is never netted against Money out.</p>';
+  document.getElementById('app').innerHTML = h;
+}
+render();
+</script>
+</body></html>

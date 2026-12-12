@@ -1,0 +1,6 @@
+{# Under the Settings dialog's target: what lowering it below the balance sends back to Available. #}
+{%- if back_cents -%}
+<span class="text-warning-emphasis fw-semibold">Lower than the balance: {{ back_cents | dollars }} goes back to Available.</span>
+{%- else -%}
+Monthly contributions stop once the balance reaches it.
+{%- endif -%}

@@ -69,6 +69,16 @@ class PlaidItem:
     error_code: str | None  # e.g. ITEM_LOGIN_REQUIRED; None when healthy
 
 
+@dataclass(frozen=True)
+class PlaidAccount:
+    """One account at the bank, with its cached balance (from /accounts/get)."""
+
+    account_id: str
+    type: str | None  # e.g. "depository"
+    subtype: str | None  # e.g. "checking", "savings"
+    available_cents: int | None  # what can be spent now, pending charges taken off; None if the bank won't say
+
+
 @dataclass
 class TransactionChanges:
     """Everything that changed since a cursor, all pages put together."""
@@ -95,6 +105,12 @@ class PlaidAdapter(Protocol):
 
     def get_item(self, access_token: str) -> PlaidItem:
         """The connection's bank name and current error, if any."""
+
+    def get_accounts(self, access_token: str) -> list[PlaidAccount]:
+        """The connection's accounts with their balances as Plaid last cached them.
+
+        Free: never Plaid's paid real-time balance call."""
+        ...
 
     def sync_transactions(self, access_token: str, cursor: str) -> TransactionChanges:
         """All transactions added, modified and removed since `cursor` ("" = all history).
@@ -125,6 +141,13 @@ def parse_transaction(raw: dict) -> PlaidTransaction:
         pending=bool(raw.get("pending")),
         pending_plaid_id=raw.get("pending_transaction_id"),
     )
+
+
+def parse_account(raw: dict) -> PlaidAccount:
+    """Turn one Plaid account object into the app's PlaidAccount."""
+    available = (raw.get("balances") or {}).get("available")
+    return PlaidAccount(account_id=raw["account_id"], type=raw.get("type"), subtype=raw.get("subtype"),
+                        available_cents=None if available is None else money.to_cents(available))
 
 
 class HttpPlaidAdapter:
@@ -177,6 +200,10 @@ class HttpPlaidAdapter:
         item = self._post("/item/get", {"access_token": access_token})["item"]
         error = item.get("error") or {}
         return PlaidItem(institution_name=item.get("institution_name"), error_code=error.get("error_code"))
+
+    def get_accounts(self, access_token: str) -> list[PlaidAccount]:
+        # /accounts/get returns cached balances at no cost; /accounts/balance/get is paid. Never use it.
+        return [parse_account(a) for a in self._post("/accounts/get", {"access_token": access_token})["accounts"]]
 
     def sync_transactions(self, access_token: str, cursor: str) -> TransactionChanges:
         # Plaid's documented loop: page until has_more is false. If the data

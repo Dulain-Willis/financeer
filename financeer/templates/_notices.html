@@ -1,0 +1,22 @@
+{# The Funds notices as banners, in the Reconnect banner's place and style (funds.Notice).
+   Each button posts its answer (or opens its dialog, NoticeAnswer.dialog_url); the banners come back as they are now. #}
+{% for notice in open_notices() %}
+<form method="post" action="/notices" hx-post="/notices" hx-target="#notices" hx-swap="innerHTML"
+      data-row="notice-{{ notice.id }}" role="alert"
+      class="alert alert-{{ notice.tone }} rounded-0 mb-0 px-4 py-2 d-flex align-items-center gap-3 border-0 border-bottom">
+  <i class="bi {{ notice.icon }} fs-5" aria-hidden="true"></i>
+  <span class="flex-grow-1"><b data-field="title">{{ notice.title }}</b> <span data-field="detail">{{ notice.detail }}</span></span>
+  <input type="hidden" name="kind" value="{{ notice.kind }}" data-field="kind">
+  <input type="hidden" name="key" value="{{ notice.key }}" data-field="key">
+  {% for answer in notice.answers %}
+  {% if answer.dialog_url %}
+  {# Opens a dialog (base.html #dialog); the dialog's form posts the answer. #}
+  <button type="button" class="btn btn-sm {{ answer.style }} text-nowrap" data-field="{{ answer.value }}"
+          hx-get="{{ answer.dialog_url }}" hx-target="#dialog .modal-content" hx-swap="innerHTML">{{ answer.label }}</button>
+  {% else %}
+  <button type="submit" name="answer" value="{{ answer.value }}" class="btn btn-sm {{ answer.style }} text-nowrap"
+          data-field="{{ answer.value }}">{{ answer.label }}</button>
+  {% endif %}
+  {% endfor %}
+</form>
+{% endfor %}
