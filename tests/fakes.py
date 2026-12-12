@@ -15,6 +15,8 @@ syncs through the app:
     fake_plaid.expire_login()        # every call fails with ITEM_LOGIN_REQUIRED ...
     fake_plaid.fix_login()           # ... until the owner signs in again (update mode)
     fake_plaid.new_connection_ids()  # a brand-new connection re-sends history under new ids
+    fake_plaid.set_checking_balance("4210.55")  # the checking account's `available` balance
+    fake_plaid.fail_next_balance()   # the next accounts (balance) call fails
 
 Connecting: `next_public_token()` is what Plaid Link would hand the browser;
 exchanging it issues a new fake access token (`issued_access_tokens`).
@@ -26,8 +28,10 @@ does. Transactions travel as Plaid-shaped JSON text, so the app's own parsing
 """
 import json
 
-from financeer.plaid_adapter import (LOGIN_REQUIRED, UNREACHABLE, PlaidError, PlaidItem, TransactionChanges,
-                                     decode_json, parse_transaction)
+from financeer.plaid_adapter import (LOGIN_REQUIRED, UNREACHABLE, PlaidAccount, PlaidError, PlaidItem,
+                                     TransactionChanges, decode_json, parse_account, parse_transaction)
+
+CHECKING_ACCOUNT_ID = "fake-checking"
 
 
 def plaid_transaction(transaction_id, *, date, amount, name, merchant_name=None,
@@ -65,6 +69,9 @@ class FakePlaid:
         self.link_token_calls: list[dict] = []  # {"access_token": ..., "redirect_uri": ...}
         self.public_tokens: list[str] = []  # handed out by (fake) Plaid Link, not yet exchanged
         self.issued_access_tokens: list[str] = []
+        self.checking_balance: str | None = None  # None: the bank has no checking account to report
+        self.balance_failure: Exception | None = None
+        self.accounts_calls: list[str] = []  # access_token per call
 
     # --- arranging the bank ---------------------------------------------
 
@@ -98,6 +105,15 @@ class FakePlaid:
         (`prefix` + the old id)."""
         self.bank = {prefix + old_id: dict(tx, transaction_id=prefix + old_id) for old_id, tx in self.bank.items()}
         self.events = [("added", tx) for tx in self.bank.values()]
+
+    def set_checking_balance(self, available: str | None) -> None:
+        """What the bank says the checking account holds now (Plaid's `available`, dollars)."""
+        self.checking_balance = available
+
+    def fail_next_balance(self, error_code="INSTITUTION_NOT_RESPONDING") -> None:
+        """The next accounts (balance) call fails, while transactions still sync."""
+        self.balance_failure = (PlaidError(UNREACHABLE, error_message="fake: Plaid unreachable")
+                                if error_code == "NETWORK" else PlaidError(error_code, "ITEM_ERROR", "fake failure"))
 
     def fail_next_sync(self, error_code="ITEM_LOGIN_REQUIRED") -> None:
         """The next sync fails: a Plaid error code, or "NETWORK" for an unreachable Plaid."""
@@ -138,6 +154,23 @@ class FakePlaid:
     def get_item(self, access_token: str) -> PlaidItem:
         return PlaidItem(institution_name=self.institution_name,
                          error_code=LOGIN_REQUIRED if self.login_expired else None)
+
+    def get_accounts(self, access_token: str) -> list[PlaidAccount]:
+        self.accounts_calls.append(access_token)
+        if self.login_expired:
+            raise PlaidError(LOGIN_REQUIRED, "ITEM_ERROR", "fake: login expired")
+        if self.balance_failure:
+            failure, self.balance_failure = self.balance_failure, None
+            raise failure
+        if self.checking_balance is None:
+            return []
+        savings = {"account_id": "fake-savings", "type": "depository", "subtype": "savings",
+                   "balances": {"available": 999999, "current": 999999}}
+        checking = {"account_id": CHECKING_ACCOUNT_ID, "type": "depository", "subtype": "checking",
+                    "balances": {"available": self.checking_balance, "current": "0"}}
+        text = json.dumps({"accounts": [savings, checking]}).replace(
+            f'"available": "{self.checking_balance}"', f'"available": {self.checking_balance}')
+        return [parse_account(a) for a in decode_json(text)["accounts"]]
 
     def sync_transactions(self, access_token: str, cursor: str) -> TransactionChanges:
         self.sync_calls.append((access_token, cursor))
