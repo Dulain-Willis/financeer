@@ -394,5 +394,8 @@ document.body.addEventListener("fundSaved", function () {
   document.addEventListener("htmx:afterSwap", function (event) {
     if (event.detail.target.closest("#fund-dialog") && event.detail.requestConfig.verb === "get") modal.show();
   });
-  dialog.addEventListener("shown.bs.modal", function () { document.getElementById("fund-amount").select(); });
+  dialog.addEventListener("shown.bs.modal", function () {
+    var amount = document.getElementById("fund-amount");  // the over-target question has none
+    if (amount) amount.select();
+  });
 })();
