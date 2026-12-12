@@ -478,6 +478,14 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                 return RedirectResponse("/funds", status_code=303)
             return funds_page(request, conn, toast={"message": message})
 
+    # History (in each Fund's menu): read-only, loaded into #fund-dialog. Before /funds/{id}/{kind} too.
+    @app.get("/funds/{fund_id}/history", response_class=HTMLResponse)
+    def fund_history(request: Request, fund_id: int):
+        with closing(db.connect(db_path)) as conn:
+            return templates.TemplateResponse(request, "_fund_history.html", {
+                "fund": funds.fund(conn, fund_id), "lines": funds.history(conn, fund_id, clock()),
+                "months": funds.HISTORY_MONTHS})
+
     # Contribute and Withdraw: their dialog (loaded into the page's #fund-dialog), and its form.
     fund_moves = {"contribute": funds.contribute, "withdraw": funds.withdraw}
 

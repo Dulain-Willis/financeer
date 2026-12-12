@@ -10,8 +10,8 @@ what it returns; they never decide anything about a Fund themselves.
 
 Its interface, as the spec grows it:
 - reading: `funds` (each Fund with its Current fund balance), `fund`,
-  `in_funds`, `available`, `balances`; later per-month activity and the open
-  notices;
+  `in_funds`, `available`, `balances`, `history` (a Fund's last six months);
+  later per-month activity and the open notices;
 - previews for popups: `preview` (what a proposed category change would do to
   every Fund it touches: below $0 or past its target, and by how much),
   `Overspend` and `confirm_overspends`;
@@ -26,8 +26,8 @@ table) and, from ticket #26, the transactions in the Fund. See "The walk" below.
 """
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime
 
 from financeer import categorization, checking, db, money
 from financeer.categorization import FUND, CategoryError, NotFound
@@ -137,6 +137,68 @@ def available(conn: sqlite3.Connection) -> int | None:
     None until a Checking balance has been read."""
     split = balances(conn)
     return None if split is None else split.available_cents
+
+
+# ---- history ---------------------------------------------------------------------
+
+HISTORY_MONTHS = 6  # History shows this month and the five before it
+
+
+@dataclass(frozen=True)
+class HistoryLine:
+    """One line of a Fund's History."""
+    day: str  # ISO date it counted in the Fund
+    what: str
+    cents: int | None  # what it did to the Fund (signed); None: nothing (a target change, a note)
+    pending: bool = False  # a pending transaction
+    note: bool = False  # a note about the line above it (how much of an overspend came out of Available)
+
+
+def history(conn: sqlite3.Connection, fund_id: int, now: datetime) -> list[HistoryLine]:
+    """A Fund's last HISTORY_MONTHS months (from the 1st), newest first: Fund contributions,
+    Monthly fund contributions, Fund withdrawals, target changes and the transactions in it,
+    each overspend followed by a note saying how much came out of Available. Raises NotFound."""
+    name = fund(conn, fund_id).name
+    steps: list[_Step] = []
+    _walk(conn, steps=steps)
+    steps = [s for s in steps if s.event.fund_id == fund_id]
+    month = now.year * 12 + now.month - 1 - (HISTORY_MONTHS - 1)
+    since = f"{month // 12:04d}-{month % 12 + 1:02d}-01"
+    created = steps[0].event.at if steps else ""
+    first_target = next((s.event.seq for s in steps if s.event.kind == TARGET), None)
+    transactions = {r["id"]: r for r in conn.execute(
+        "SELECT t.id, t.pending, COALESCE(d.name, t.merchant_name, t.name) AS shown FROM transactions t"
+        " LEFT JOIN display_names d ON d.matching_key = t.matching_key WHERE t.category_id = ?", (fund_id,))}
+    lines = []
+    for step in steps:
+        event, day = step.event, step.event.at[:10]
+        if day < since or (event.kind == TARGET and event.seq == first_target):
+            continue
+        moved = step.balance_after_cents - step.balance_before_cents
+        if event.kind == TRANSACTION:
+            tx = transactions[event.seq]
+            lines.append(HistoryLine(day, tx["shown"], event.cents, bool(tx["pending"])))
+        elif event.kind == TARGET:
+            back = f": {money.unsigned(-moved)} went back to Available" if moved else ""
+            lines.append(HistoryLine(day, f"Target changed to {money.unsigned(event.cents)}{back}", moved or None))
+        elif event.kind == CONTRIBUTION and event.at == created:
+            lines.append(HistoryLine(day, "Starting amount", moved))
+        else:
+            lines.append(HistoryLine(day, _HISTORY_WHAT.get(event.kind, event.kind.capitalize()), moved))
+        if step.below_zero_cents:
+            lines.append(HistoryLine(day, f"{name} only had {money.unsigned(step.balance_before_cents)}, so "
+                                          f"{money.unsigned(step.below_zero_cents)} came out of Available", None, note=True))
+    # Newest first; a note stays under its line.
+    grouped = []
+    for line in lines:
+        if line.note:
+            grouped[-1].append(line)
+        else:
+            grouped.append([line])
+    return [line for group in reversed(grouped) for line in group]
+
+
+_HISTORY_WHAT = {CONTRIBUTION: "Contribution", MONTHLY: "Monthly contribution", WITHDRAWAL: "Withdrawal"}
 
 
 # ---- commands --------------------------------------------------------------------
@@ -497,6 +559,16 @@ class _State:
     overflows: dict[int, int] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class _Step:
+    """What one event did to its Fund during the walk."""
+    event: _Event
+    balance_before_cents: int
+    balance_after_cents: int
+    below_zero_cents: int  # how much of it came out of Available because the Fund hit $0
+    past_target_cents: int  # how much of it stayed in Available because the Fund hit its target
+
+
 def _history(conn: sqlite3.Connection, until: str | None = None,
              moves: Mapping[str, int | None] | None = None) -> list[_Event]:
     """Every Fund's history in the order it happened, up to `until` (ISO time, inclusive).
@@ -528,13 +600,20 @@ def _history(conn: sqlite3.Connection, until: str | None = None,
 
 
 def _walk(conn: sqlite3.Connection, until: str | None = None,
-          moves: Mapping[str, int | None] | None = None) -> dict[int, _State]:
+          moves: Mapping[str, int | None] | None = None, steps: list["_Step"] | None = None) -> dict[int, _State]:
     """Every Fund's state (archived ones too) after its history up to `until` (None: everything so far),
-    with `moves` as in `_history`."""
+    with `moves` as in `_history`. Given a `steps` list, appends what each event did to its Fund, in
+    walk order (for History, #34, and the Budget page's per-month activity, #36)."""
     states = {r["id"]: _State(r["fund_target_cents"])
               for r in conn.execute("SELECT id, fund_target_cents FROM categories WHERE type = ?", (FUND,))}
     for event in _history(conn, until, moves):
-        _STEPS[event.kind](states[event.fund_id], event)
+        state = states[event.fund_id]
+        before = _Step(event, state.balance_cents, state.balance_cents, state.below_zero_cents, state.past_target_cents)
+        _STEPS[event.kind](state, event)
+        if steps is not None:
+            steps.append(replace(before, balance_after_cents=state.balance_cents,
+                                 below_zero_cents=state.below_zero_cents - before.below_zero_cents,
+                                 past_target_cents=state.past_target_cents - before.past_target_cents))
     return states
 
 
