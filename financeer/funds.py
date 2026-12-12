@@ -35,9 +35,35 @@ TARGET = "target"  # the Fund target from this moment on (amount_cents is the ta
 # Not a ledger kind: a transaction categorized into the Fund, as the walk sees it.
 TRANSACTION = "transaction"
 
+# The owner's answers to the over-target question (PastTarget).
+FIT = "fit"  # "Add only up to the target"
+RAISE = "raise"  # "Raise the target"
+
 
 class FundError(CategoryError):
     """Something the owner asked of a Fund is refused. The message says why."""
+
+
+class PastTarget(Exception):
+    """A Fund contribution would take the Fund past its Fund target: the owner
+    is asked first ("Add only up to the target" or "Raise the target")."""
+
+    def __init__(self, fund: "Fund", cents: int):
+        super().__init__(f"{fund.name} has {money.unsigned(fund.balance_cents)} and its target is "
+                         f"{money.unsigned(fund.target_cents)}. Adding {money.unsigned(cents)} would make it "
+                         f"{money.unsigned(fund.balance_cents + cents)}.")
+        self.fund = fund
+        self.cents = cents  # what the owner asked to contribute
+
+    @property
+    def fit_cents(self) -> int:
+        """What "Add only up to the target" adds ($0: the Fund is already full)."""
+        return self.fund.room_cents
+
+    @property
+    def raised_target_cents(self) -> int:
+        """The target "Raise the target" sets: just enough for the whole amount."""
+        return self.fund.balance_cents + self.cents
 
 
 @dataclass(frozen=True)
@@ -141,21 +167,32 @@ def create(conn: sqlite3.Connection, name: str, target: str, monthly: str = "", 
         return fund_id
 
 
-def contribute(conn: sqlite3.Connection, fund_id: int, amount: str, now: datetime) -> Moved:
+def contribute(conn: sqlite3.Connection, fund_id: int, amount: str, now: datetime,
+               past_target: str | None = None) -> Moved:
     """A Fund contribution of `amount` (as typed) from Available. Raises FundError
-    above Available, or past the Fund target (#24 will ask instead)."""
+    above Available. Past the Fund target it raises PastTarget, changing nothing,
+    unless `past_target` already answers that question: FIT adds only what fits,
+    RAISE raises the target (recorded at `now`) to take the whole amount."""
     cents = _amount(amount, "Enter an amount, like 50.")
     if cents is None:
         raise FundError("Enter an amount, like 50.")
+    raised = None  # the new target, when the answer raised it
     with db.transaction(conn):
         target = fund(conn, fund_id)
         _check_available(conn, cents)
         if cents > target.room_cents:
-            raise FundError(f"{target.name} has {money.unsigned(target.balance_cents)} of its "
-                            f"{money.unsigned(target.target_cents)} target: only "
-                            f"{money.unsigned(target.room_cents)} more fits.")
+            question = PastTarget(target, cents)
+            if past_target == FIT and question.fit_cents:
+                cents = question.fit_cents
+            elif past_target == RAISE:
+                raised = _set_fund_target(conn, fund_id, question.raised_target_cents, now)
+            else:
+                raise question
         entry_id = _record(conn, fund_id, CONTRIBUTION, cents, now)
-    return Moved(entry_id, f"Contributed {money.unsigned(cents)} to {target.name}.")
+    message = f"Contributed {money.unsigned(cents)} to {target.name}."
+    if raised:
+        message += f" Its target is now {money.unsigned(raised)}."
+    return Moved(entry_id, message)
 
 
 def withdraw(conn: sqlite3.Connection, fund_id: int, amount: str, now: datetime) -> Moved:
@@ -177,13 +214,15 @@ def undo(conn: sqlite3.Connection, entry_id: int) -> str:
     toast's message. Raises NotFound for anything else, and FundError when
     Available can no longer cover a withdrawal's money going back into the Fund."""
     with db.transaction(conn):
-        entry = conn.execute("SELECT kind, amount_cents FROM fund_entries WHERE id = ? AND kind IN (?, ?)",
+        entry = conn.execute("SELECT fund_id, kind, amount_cents, at FROM fund_entries WHERE id = ? AND kind IN (?, ?)",
                              (entry_id, CONTRIBUTION, WITHDRAWAL)).fetchone()
         if entry is None:
             raise NotFound(entry_id)
         if entry["kind"] == WITHDRAWAL:
             _check_available(conn, entry["amount_cents"])
         conn.execute("DELETE FROM fund_entries WHERE id = ?", (entry_id,))
+        if entry["kind"] == CONTRIBUTION:
+            _undo_raised_target(conn, entry["fund_id"], entry["at"])
     return "Contribution undone" if entry["kind"] == CONTRIBUTION else "Withdrawal undone"
 
 
@@ -286,6 +325,29 @@ def _record(conn: sqlite3.Connection, fund_id: int, kind: str, cents: int, now: 
     """Add an entry to the fund ledger. Returns its id."""
     return conn.execute("INSERT INTO fund_entries (fund_id, kind, amount_cents, at) VALUES (?, ?, ?, ?)",
                         (fund_id, kind, cents, now.isoformat(timespec="microseconds"))).lastrowid
+
+
+def _set_fund_target(conn: sqlite3.Connection, fund_id: int, target_cents: int, now: datetime) -> int:
+    """The Fund target from `now` on: a target entry in the history (so the walk
+    uses the target in effect at each moment) and the Fund's setting. Returns it."""
+    _record(conn, fund_id, TARGET, target_cents, now)
+    conn.execute("UPDATE categories SET fund_target_cents = ? WHERE id = ?", (target_cents, fund_id))
+    return target_cents
+
+
+def _undo_raised_target(conn: sqlite3.Connection, fund_id: int, at: str) -> None:
+    """A contribution made with "Raise the target" is being undone: the target
+    raised with it (recorded at the same moment) goes too, and the one before
+    it is in effect again. A Fund's first target (recorded at creation) stays."""
+    raised = conn.execute("SELECT id FROM fund_entries WHERE fund_id = ? AND kind = ? AND at = ?"
+                          " AND id > (SELECT MIN(id) FROM fund_entries WHERE fund_id = ? AND kind = ?)",
+                          (fund_id, TARGET, at, fund_id, TARGET)).fetchone()
+    if raised is None:
+        return
+    conn.execute("DELETE FROM fund_entries WHERE id = ?", (raised["id"],))
+    conn.execute("UPDATE categories SET fund_target_cents = (SELECT amount_cents FROM fund_entries"
+                 " WHERE fund_id = ? AND kind = ? ORDER BY at DESC, id DESC LIMIT 1) WHERE id = ?",
+                 (fund_id, TARGET, fund_id))
 
 
 def _check_available(conn: sqlite3.Connection, cents: int) -> None:
