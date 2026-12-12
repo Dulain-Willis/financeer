@@ -219,10 +219,20 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
 
     @app.post("/transactions/{plaid_id}/category")
     def choose_category(request: Request, plaid_id: str, category_id: int = Form(),
-                        scope: str = Form(categorization.ONE), month: str | None = None, needs: bool = False):
-        """Pick a category in a transaction's dropdown, for just this one or for all like it."""
+                        scope: str = Form(categorization.ONE), overspend: str = Form(""),
+                        month: str | None = None, needs: bool = False):
+        """Pick a category in a transaction's dropdown, for just this one or for all like it.
+        A change that would take a Fund below $0 first answers 409 with the overspend
+        popup (header Fund-Question: overspend); its OK posts again with overspend=ok."""
         with closing(db.connect(db_path)) as conn:
-            made = change_history.choose_category(conn, plaid_id, category_id, scope, clock())
+            try:
+                made = change_history.choose_category(conn, plaid_id, category_id, scope, clock(),
+                                                      overspend_ok=overspend == "ok")
+            except funds.Overspend as question:
+                return templates.TemplateResponse(
+                    request, "_fund_overspend.html",
+                    {"preview": question.preview, "category_name": categorization.category(conn, category_id).name},
+                    status_code=409, headers={"Fund-Question": "overspend"})
             return transactions_changed(request, conn, month, needs, change_message(made), made.change_id)
 
     @app.post("/transactions/{plaid_id}/new-category")

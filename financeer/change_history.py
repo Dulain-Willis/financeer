@@ -20,7 +20,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 
-from financeer import categorization, db, transactions
+from financeer import categorization, db, funds, transactions
 from financeer.categorization import ALL, BulkChange, NotFound, PriorState
 
 BULK, SINGLE = "bulk", "single"
@@ -53,9 +53,18 @@ class Made:
 # --- making a change -----------------------------------------------------------
 
 def choose_category(conn: sqlite3.Connection, plaid_id: str, category_id: int, scope: str,
-                    now: datetime) -> Made:
-    """A category picked in a transaction's dropdown, for just this one or (scope ALL) for all like it."""
+                    now: datetime, overspend_ok: bool = False) -> Made:
+    """A category picked in a transaction's dropdown, for just this one or (scope ALL) for all like it.
+
+    When the change would take a Fund below $0 it raises funds.Overspend and
+    changes nothing, unless `overspend_ok` says the owner already said OK in the
+    overspend popup: then the change and that confirmation are recorded together."""
     with db.transaction(conn):
+        targets = categorization.matching_targets(conn, plaid_id) if scope == ALL else [plaid_id]
+        effect = funds.preview(conn, {t: category_id for t in targets})
+        if effect.overspent and not overspend_ok:
+            raise funds.Overspend(effect)
+        funds.confirm_overspends(conn, effect, now)
         if scope == ALL:
             return _record_bulk(conn, plaid_id, categorization.apply_to_matching(conn, plaid_id, category_id), now)
         prior = _prior_state(conn, plaid_id)
