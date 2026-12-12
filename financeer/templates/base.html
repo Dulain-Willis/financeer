@@ -39,6 +39,12 @@
   </div>
   {% endif %}
 
+  {# Funds notices: anything waiting for the owner's decision, until answered (funds.notices).
+     Reloaded after every change that shows a toast, since any change can open or close one. #}
+  <div id="notices" hx-get="/notices" hx-trigger="showToast from:body" hx-swap="innerHTML">
+    {% include "_notices.html" %}
+  </div>
+
   <main class="container-fluid px-4 py-4">
     {% block content %}{% endblock %}
   </main>
