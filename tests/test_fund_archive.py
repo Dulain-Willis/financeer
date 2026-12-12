@@ -205,3 +205,14 @@ def test_the_archived_section_shows_when_every_fund_is_archived(client, fake_pla
 
     assert list(archived(client)) == ["Car"]
     assert "Archived funds (1)" in client.get("/funds").text
+
+
+def test_a_restored_funds_history_shows_the_archive_and_the_restore(client, fake_plaid):
+    checking(client, fake_plaid, "1000.00")
+    car = new_fund(client, "Car", "1000", start="300")
+    archive(client, car)
+    restore(client, car)
+
+    text = " ".join(client.get(f"/funds/{car}/history").text.split())
+
+    assert "Archived" in text and "Restored at $0.00" in text
