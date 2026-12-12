@@ -120,6 +120,16 @@ templates.env.filters.update(money=money.signed, dollars=money.unsigned, input_d
                              short_date=short_date, sync_time=sync_time)
 
 
+class RevalidatedStaticFiles(StaticFiles):
+    """Static files the browser must check before reusing (an unchanged file is a 304),
+    so a deploy's new app.js and app.css reach browsers that already have the old ones."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                clock: Callable[[], datetime] = datetime.now, plaid_redirect_uri: str = "",
                daily_jobs_every: float | None = None) -> FastAPI:
@@ -156,7 +166,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
     app.state.db_path = db_path
     app.state.plaid = plaid
     app.state.env_token = env_token
-    app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
+    app.mount("/static", RevalidatedStaticFiles(directory=PACKAGE_DIR / "static"), name="static")
 
     def current_month() -> str:
         return months.month_of(clock().date())
