@@ -7,6 +7,7 @@ withdrawals from one or more Funds) and "Leave it" (no banner until Available
 is back at or above $0). The Budget page's Available card stays red with a
 "Cover from a fund" link while negative. The app never changes Funds on its own.
 """
+import json
 from datetime import datetime
 
 from fastapi.testclient import TestClient
@@ -40,12 +41,12 @@ def negative_banners(client, page: str = "/funds") -> list[dict]:
 
 
 def cover_dialog(client) -> dict:
-    page = client.get("/notices/cover").text
+    page = client.get("/funds/cover").text
     return {"dialog": row(page, "cover"), "after": row(page, "cover-after")["after"], "funds": [r for r in rows(page) if r["id"].startswith("cover-fund-")]}
 
 
 def cover(client, amounts: dict[int, str], htmx: bool = True):
-    return client.post("/notices/cover", data={f"fund-{fund}": amount for fund, amount in amounts.items()},
+    return client.post("/funds/cover", data={f"fund-{fund}": amount for fund, amount in amounts.items()},
                        headers=HX if htmx else {})
 
 
@@ -94,7 +95,7 @@ def test_the_hint_says_what_available_will_be_afterwards(client, fake_plaid):
     car, emergency = set_aside(client, fake_plaid)
     dip(client, fake_plaid)
 
-    hint = client.post("/notices/cover/hint", data={f"fund-{car}": "200", f"fund-{emergency}": "400"}).text
+    hint = client.post("/funds/cover/hint", data={f"fund-{car}": "200", f"fund-{emergency}": "400"}).text
 
     assert row(hint, "cover-after")["after"] == "Available after: $100.00"
 
@@ -106,7 +107,9 @@ def test_covering_withdraws_from_the_chosen_funds_and_updates_available(client, 
     response = cover(client, {car: "200", emergency: "300"})
 
     assert response.status_code == 200
-    assert response.headers["HX-Refresh"] == "true"
+    # Every number on the page changed: it reloads, then shows the toast.
+    assert json.loads(response.headers["HX-Trigger"])["reloadWithToast"]["message"] == \
+        "Withdrew $500.00 into Available."
     assert balance(client, "Car") == "$800.00"
     assert balance(client, "Emergency") == "$2,700.00"
     assert cards(client)["available"] == "$0.00"
@@ -233,7 +236,7 @@ def test_the_available_card_is_red_with_a_cover_link_while_negative(client, fake
 
     page = client.get("/").text
     assert cards(client)["cover"] == "Cover from a fund"
-    assert 'hx-get="/notices/cover"' in page
+    assert 'hx-get="/funds/cover"' in page
     assert "border-danger" in page
 
 

@@ -647,10 +647,6 @@ class NoticeAnswer:
     value: str  # what the button posts as `answer`
     label: str
     style: str  # Bootstrap button classes, like "btn-warning"
-    # A button that opens a dialog instead of posting `value` (#31 "Cover from a
-    # fund", #33 "Decide"): _notices.html loads this URL into #notice-dialog,
-    # and the dialog's own form does the rest. answer_notice refuses it.
-    dialog_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -691,7 +687,7 @@ def answer_notice(conn: sqlite3.Connection, kind: str, key: str, answer: str, no
     with db.transaction(conn):
         found = _NOTICE_KINDS.get(kind)
         notice = next((n for n in found.find(conn) if n.key == key), None) if found else None
-        if notice is None or answer not in {a.value for a in notice.answers if not a.dialog_url}:
+        if notice is None or answer not in {a.value for a in notice.answers}:
             raise NoticeChanged("That notice changed since you saw it. Here it is as it is now.")
         return found.answer(conn, notice, answer, now)
 
@@ -754,7 +750,7 @@ def _negative_notices(conn: sqlite3.Connection) -> list[Notice]:
         return []
     return [Notice(NEGATIVE, str(free), "danger", "bi-exclamation-octagon", f"Available is {money.unsigned(free)}.",
                    f"You have spent {money.unsigned(-free)} that was set aside in funds.",
-                   (NoticeAnswer(COVER, "Cover from a fund", "btn-danger", dialog_url="/notices/cover"),
+                   (NoticeAnswer(COVER, "Cover from a fund", "btn-danger", dialog_url="/funds/cover"),
                     NoticeAnswer(LEAVE, "Leave it", "btn-outline-danger")))]
 
 

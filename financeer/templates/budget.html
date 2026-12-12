@@ -54,7 +54,7 @@
     <div class="num{% if balances.available_cents < 0 %} neg-num{% endif %}" data-field="available">{{ balances.available_cents | dollars }}</div>
     {% if balances.available_cents < 0 %}
     {# Opens the same dialog as the "Available is negative" banner, even after "Leave it". #}
-    <div class="small"><a href="#" class="link-danger" data-field="cover" hx-get="/notices/cover"
+    <div class="small"><a href="#" class="link-danger" data-field="cover" hx-get="/funds/cover"
        hx-target="#notice-dialog .modal-content" hx-swap="innerHTML">Cover from a fund</a></div>
     {% else %}
     <div class="small text-muted">Checking minus funds</div>

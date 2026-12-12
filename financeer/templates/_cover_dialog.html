@@ -1,10 +1,10 @@
 {# "Cover from a fund" (loaded into #notice-dialog): Fund withdrawals from one or more Funds
    back into Available, showing what Available will be afterwards. A refused cover swaps it in again. #}
-<form id="cover-form" data-row="cover" method="post" action="/notices/cover"
-      hx-post="/notices/cover" hx-target="this" hx-swap="outerHTML">
+<form id="cover-form" data-row="cover" method="post" action="/funds/cover"
+      hx-post="/funds/cover" hx-target="this" hx-swap="outerHTML">
   <div class="modal-header"><h5 class="modal-title" id="notice-dialog-title" data-field="title">Cover {{ cover.available_cents | dollars }} from a fund</h5>
   <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
-  <div class="modal-body" hx-post="/notices/cover/hint" hx-trigger="input delay:150ms"
+  <div class="modal-body" hx-post="/funds/cover/hint" hx-trigger="input delay:150ms"
        hx-target="#cover-after" hx-swap="outerHTML" hx-include="#cover-form">
     <p class="small">Withdraw from one or more funds back into Available.</p>
     {% for f in cover.funds %}
