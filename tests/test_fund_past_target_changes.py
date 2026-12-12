@@ -16,7 +16,7 @@ import pytest
 
 from financeer.app import create_app
 from tests.actions import category_id
-from tests.conftest import FAKE_ACCESS_TOKEN, NOW
+from tests.conftest import FAKE_ACCESS_TOKEN, NOW, use_funds_layout
 from tests.html import row, rows
 from tests.test_fund_contributions import balance, cards, checking, contribute, fund_id, new_fund, target, toast
 
@@ -25,11 +25,13 @@ NONE = "Choose a category..."
 
 
 @pytest.fixture
-def app(db_path, fake_plaid):
+def app(db_path, fake_plaid, funds_layout):
     """The clock moves on a second with every reading, so each step happens after the one before."""
     ticks = itertools.count()
-    return create_app(db_path=db_path, plaid=fake_plaid, access_token=FAKE_ACCESS_TOKEN,
-                      clock=lambda: NOW + timedelta(seconds=next(ticks)))
+    app = create_app(db_path=db_path, plaid=fake_plaid, access_token=FAKE_ACCESS_TOKEN,
+                     clock=lambda: NOW + timedelta(seconds=next(ticks)))
+    use_funds_layout(db_path, funds_layout)
+    return app
 
 
 def choose(client, plaid_id: str, name: str, scope: str = "one", past_target: str = ""):
