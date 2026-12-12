@@ -81,7 +81,7 @@ def test_withdrawing_moves_money_from_the_fund_back_into_available(client, fake_
     assert (cards(client)["in-funds"], cards(client)["available"]) == ("$149.50", "$850.50")
 
 
-def test_the_toast_names_the_move_and_offers_undo(client, fake_plaid):
+def test_the_toast_names_the_contribution_or_withdrawal_and_offers_undo(client, fake_plaid):
     checking(client, fake_plaid, "1000.00")
     car = new_fund(client, "Car", "800")
 
@@ -250,7 +250,7 @@ def test_a_refused_plain_post_shows_the_page_with_the_dialog_open(client, fake_p
     response = client.post(f"/funds/{car}/contribute", data={"amount": "500"})
 
     assert response.status_code == 422
-    assert 'id="fund-dialog"' in response.text and "data-open" in response.text
+    assert 'id="dialog"' in response.text and "data-open" in response.text
     assert "Only $100.00 is available." in response.text
 
 
@@ -354,6 +354,30 @@ def test_undo_twice_does_nothing_more(client, fake_plaid):
 
     assert again.status_code == 404
     assert balance(client, "Car") == "$100.00"
+
+
+def test_undo_is_refused_once_the_fund_has_a_later_entry(client, fake_plaid):
+    checking(client, fake_plaid, "1000.00")
+    car = new_fund(client, "Car", "800")
+    first_undo = toast(contribute(client, car, "250"))["undo"]
+    contribute(client, car, "50")
+
+    response = client.post(first_undo, headers=HX)
+
+    assert response.status_code == 409 and "Car changed since" in response.text
+    assert balance(client, "Car") == "$300.00"
+
+
+def test_undo_is_refused_after_the_fund_was_archived(client, fake_plaid):
+    checking(client, fake_plaid, "1000.00")
+    car = new_fund(client, "Car", "800", start="300")
+    undo_url = toast(withdraw(client, car, "100"))["undo"]
+    client.post(f"/funds/{car}/archive", headers=HX)
+
+    response = client.post(undo_url, headers=HX)
+
+    assert response.status_code == 409
+    assert cards(client)["available"] == "$1,000.00"
 
 
 def test_undoing_a_withdrawal_is_refused_when_available_no_longer_covers_it(client, fake_plaid):

@@ -1,13 +1,12 @@
-{# The over-target question before a category change (the content of #fund-question-modal, shown by static/app.js):
+{# The over-target question before a category change (the content of base.html's #dialog, shown by static/app.js):
    a refund into a Fund, or a charge moved out of one, would take Funds past their targets.
    Each answer posts the change again with past_target=fit or raise; Cancel changes nothing. #}
+{% from "_dialog.html" import header, footer %}
 {% set q = question %}
 {% set one = q.effects | length == 1 %}
 {% set e = q.effects[0] %}
 <div data-row="past-target-change">
-  <div class="modal-header"><h5 class="modal-title" id="fund-question-title" data-field="title">
-  {% if one %}That would go past {{ e.name }}&rsquo;s target{% else %}That would go past {{ q.effects | length }} funds&rsquo; targets{% endif %}</h5>
-  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+  {{ header("That would go past " ~ (e.name ~ "’s target" if one else (q.effects | length) ~ " funds’ targets")) }}
   <div class="modal-body">
     {% if one %}
     <p data-field="detail">{{ e }}</p>
@@ -26,7 +25,5 @@
       </button>
     </div>
   </div>
-  <div class="modal-footer">
-    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
-  </div>
+  {{ footer() }}
 </div>

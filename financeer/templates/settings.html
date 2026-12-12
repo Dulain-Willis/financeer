@@ -9,7 +9,7 @@
       <div class="btn-group" role="group" aria-labelledby="funds-layout-label">
         {% for value, label in [("table", "Table"), ("cards", "Cards")] %}
         <input type="radio" class="btn-check" name="layout" value="{{ value }}" id="funds-layout-{{ value }}"
-               autocomplete="off"{% if funds_layout == value %} checked data-field="layout"{% endif %}>
+               autocomplete="off"{% if funds_layout() == value %} checked data-field="layout"{% endif %}>
         <label class="btn btn-outline-primary" for="funds-layout-{{ value }}">{{ label }}</label>
         {% endfor %}
       </div>
@@ -112,7 +112,7 @@
       <div class="btn-group" role="group" aria-labelledby="funds-layout-label">
         {% for value, label in [("table", "Table"), ("cards", "Cards")] %}
         <input type="radio" class="btn-check" name="layout" value="{{ value }}" id="funds-layout-{{ value }}"
-               autocomplete="off"{% if funds_layout == value %} checked data-field="layout"{% endif %}>
+               autocomplete="off"{% if funds_layout() == value %} checked data-field="layout"{% endif %}>
         <label class="btn btn-outline-primary" for="funds-layout-{{ value }}">{{ label }}</label>
         {% endfor %}
       </div>

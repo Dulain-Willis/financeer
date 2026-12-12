@@ -1,12 +1,11 @@
-{# Short on the 1st: the Decide dialog (funds.ShortSplit), loaded into base.html's #notice-dialog.
+{# Short on the 1st: the Decide dialog (funds.ShortSplit), loaded into base.html's #dialog.
    Skip this month, or set each Fund's amount. A refused split swaps it in again, saying why.
    static/app.js adds up the amounts as they're typed (data-split). #}
-{% macro plain(cents) %}{{ cents // 100 }}.{{ '%02d' | format(cents % 100) }}{% endmacro %}
+{% from "_dialog.html" import header, footer %}
 <form id="short-dialog-form" data-row="short-dialog" method="post" action="/notices/short/{{ key }}"
       hx-post="/notices/short/{{ key }}" hx-target="this" hx-swap="outerHTML"
       data-split data-available="{{ dialog.available_cents }}">
-  <div class="modal-header"><h5 class="modal-title" id="notice-dialog-title" data-field="title">{{ dialog.month_name }}’s fund contributions</h5>
-    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+  {{ header(dialog.month_name ~ "’s fund contributions") }}
   <div class="modal-body">
     <p class="small" data-field="intro">Only <b>{{ dialog.available_cents | dollars }}</b> is Available.
       Set how much each fund gets this month (prefilled with its monthly amount), or skip.</p>
@@ -17,14 +16,12 @@
       <div class="input-group input-group-sm" style="width: 140px"><span class="input-group-text">$</span>
         <input id="split-{{ line.fund.id }}" name="amount-{{ line.fund.id }}" class="form-control" inputmode="decimal"
                autocomplete="off" data-field="amount" data-split-amount
-               value="{{ line.typed if line.typed is not none else plain(line.prefill_cents) }}"></div>
+               value="{{ line.typed if line.typed is not none else line.prefill_cents | input_dollars }}"></div>
     </div>
     {% endfor %}
     <div class="small mt-2" data-split-total data-field="total"></div>
     <div class="text-danger small mt-2" role="alert" data-field="error">{{ error or '' }}</div>
   </div>
-  <div class="modal-footer">
-    <button type="submit" name="answer" value="skip" class="btn btn-outline-secondary me-auto" data-field="skip">Skip this month</button>
-    <button type="submit" name="answer" value="split" class="btn btn-primary" data-field="split">Set these aside</button>
-  </div>
+  {% call footer(cancel=None) %}<button type="submit" name="answer" value="skip" class="btn btn-outline-secondary me-auto" data-field="skip">Skip this month</button>
+    <button type="submit" name="answer" value="split" class="btn btn-primary" data-field="split">Set these aside</button>{% endcall %}
 </form>

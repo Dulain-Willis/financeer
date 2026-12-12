@@ -20,7 +20,7 @@ def fund_row(page, name):
 def open_settings(page, name):
     fund_row(page, name).get_by_role("button", name=f"More for {name}").click()
     fund_row(page, name).get_by_role("button", name="Settings").click()
-    dialog = page.locator("#fund-dialog")
+    dialog = page.locator("#dialog")
     expect(dialog.get_by_role("heading")).to_have_text(f"{name} settings")
     expect(dialog.get_by_label("Name")).to_be_focused()
     return dialog
@@ -83,7 +83,7 @@ def test_archive_restore_and_delete_a_fund(live_server, page, screenshot, fake_p
 
     # An archived one too, from the Archived section.
     open_settings(page, "Car").get_by_role("button", name="Archive").click()
-    expect(page.locator("#fund-dialog")).to_be_hidden()
+    expect(page.locator("#dialog")).to_be_hidden()
     page.locator("#toast .toast-close").click()
     archived = page.locator("details[data-row=archived-funds]")
     archived.locator("summary").click()

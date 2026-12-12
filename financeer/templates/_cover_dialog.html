@@ -1,9 +1,9 @@
-{# "Cover from a fund" (loaded into #notice-dialog): Fund withdrawals from one or more Funds
+{# "Cover from a fund" (loaded into base.html's #dialog): Fund withdrawals from one or more Funds
    back into Available, showing what Available will be afterwards. A refused cover swaps it in again. #}
+{% from "_dialog.html" import header, footer %}
 <form id="cover-form" data-row="cover" method="post" action="/funds/cover"
       hx-post="/funds/cover" hx-target="this" hx-swap="outerHTML">
-  <div class="modal-header"><h5 class="modal-title" id="notice-dialog-title" data-field="title">Cover {{ cover.available_cents | dollars }} from a fund</h5>
-  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+  {{ header("Cover " ~ cover.available_cents | dollars ~ " from a fund") }}
   <div class="modal-body" hx-post="/funds/cover/hint" hx-trigger="input delay:150ms"
        hx-target="#cover-after" hx-swap="outerHTML" hx-include="#cover-form">
     <p class="small">Withdraw from one or more funds back into Available.</p>
@@ -21,8 +21,5 @@
     {% include "_cover_after.html" %}
     <div class="text-danger small mt-2" role="alert" data-field="error">{{ error or '' }}</div>
   </div>
-  <div class="modal-footer">
-    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
-    <button type="submit" class="btn btn-primary"{% if not cover.funds %} disabled{% endif %}>Withdraw</button>
-  </div>
+  {% call footer() %}<button type="submit" class="btn btn-primary"{% if not cover.funds %} disabled{% endif %}>Withdraw</button>{% endcall %}
 </form>

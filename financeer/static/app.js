@@ -192,13 +192,13 @@ function askScope(html) {
   });
 }
 
-// Shows a Funds popup (HTML from the server: the whole .modal-content) in
-// #fund-question-modal. Each `[data-answer]` button answers it with its
+// Shows a Funds popup (HTML from the server: the whole .modal-content) in the
+// shared dialog, centred. Each `[data-answer]` button answers it with its
 // name=value. Resolves to {name: value}, or null when cancelled.
 function askFundQuestion(html) {
-  var modalElement = document.getElementById("fund-question-modal");
-  var modal = bootstrap.Modal.getOrCreateInstance(modalElement);
+  var modalElement = sharedDialog.element, modal = sharedDialog.modal;
   var content = modalElement.querySelector(".modal-content");
+  modalElement.querySelector(".modal-dialog").classList.add("modal-dialog-centered");
   content.innerHTML = html;
   return new Promise(function (resolve) {
     var answer = null;
@@ -410,12 +410,33 @@ document.addEventListener("click", function (event) {
   select.classList.remove("d-none");
 });
 
-// ---- Funds page: the New fund, Contribute, Withdraw and Settings dialogs ----------------
+// ---- the shared dialog (base.html #dialog) ----------------------------------------
+// Contribute, Withdraw, a Fund's Settings and History, a banner's dialog (like short
+// on the 1st's Decide), Cover from a fund: a button loads the content (hx-get into
+// "#dialog .modal-content"), then it opens. The Funds popups use it too (askFundQuestion).
+var sharedDialog = (function () {
+  var element = document.getElementById("dialog");
+  var modal = bootstrap.Modal.getOrCreateInstance(element);
+  if (element.hasAttribute("data-open")) modal.show();  // a refused plain post
+  document.addEventListener("htmx:afterSwap", function (event) {
+    if (event.detail.target.closest("#dialog") && event.detail.requestConfig.verb === "get") modal.show();
+  });
+  document.addEventListener("htmx:afterSettle", addUpSplit);  // a loaded or refused-and-shown-again split
+  element.addEventListener("shown.bs.modal", function () {
+    var first = element.querySelector("input:not([type=hidden])");
+    if (first) first.select();
+  });
+  element.addEventListener("hidden.bs.modal", function () {
+    element.querySelector(".modal-dialog").classList.remove("modal-dialog-centered");  // only the popups are centred
+  });
+  return { element: element, modal: modal };
+})();
 
-// A fund was created, or money moved: close the dialogs and empty New fund for the next one.
+// ---- Funds page: the New fund dialog ----------------------------------------------
+
+// A fund was created, or a Fund changed: close the dialogs and empty New fund for the next one.
 document.body.addEventListener("fundSaved", function () {
-  var moveDialog = document.getElementById("fund-dialog");
-  if (moveDialog) bootstrap.Modal.getOrCreateInstance(moveDialog).hide();
+  sharedDialog.modal.hide();
   var dialog = document.getElementById("new-fund");
   if (!dialog) return;
   bootstrap.Modal.getOrCreateInstance(dialog).hide();
@@ -428,37 +449,6 @@ document.body.addEventListener("fundSaved", function () {
   if (!dialog) return;
   if (dialog.hasAttribute("data-open")) bootstrap.Modal.getOrCreateInstance(dialog).show();  // a refused plain post
   dialog.addEventListener("shown.bs.modal", function () { document.getElementById("fund-name").focus(); });
-})();
-// Contribute / Withdraw / Settings / History: the row's button or menu loads the dialog's content, then it opens.
-(function () {
-  var dialog = document.getElementById("fund-dialog");
-  if (!dialog) return;
-  var modal = bootstrap.Modal.getOrCreateInstance(dialog);
-  if (dialog.hasAttribute("data-open")) modal.show();  // a refused plain post
-  document.addEventListener("htmx:afterSwap", function (event) {
-    if (event.detail.target.closest("#fund-dialog") && event.detail.requestConfig.verb === "get") modal.show();
-  });
-  dialog.addEventListener("shown.bs.modal", function () {
-    // The over-target question has no field; Settings starts on the name.
-    var first = document.getElementById("fund-amount") || document.getElementById("fund-settings-name");
-    if (first) first.select();
-  });
-})();
-
-// ---- Banners: a banner's dialog (like short on the 1st's Decide) ------------------
-// The banner's button loads the dialog's content into #notice-dialog, then it opens.
-(function () {
-  var dialog = document.getElementById("notice-dialog");
-  if (!dialog) return;
-  var modal = bootstrap.Modal.getOrCreateInstance(dialog);
-  document.addEventListener("htmx:afterSwap", function (event) {
-    if (event.detail.target.closest("#notice-dialog") && event.detail.requestConfig.verb === "get") modal.show();
-  });
-  document.addEventListener("htmx:afterSettle", addUpSplit);  // a loaded or refused-and-shown-again split
-  dialog.addEventListener("shown.bs.modal", function () {
-    var first = dialog.querySelector("input:not([type=hidden])");
-    if (first) first.select();
-  });
 })();
 
 // A dialog's answer changed money, so every number on the page may be stale:

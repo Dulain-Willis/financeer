@@ -55,7 +55,7 @@
     {% if balances.available_cents < 0 %}
     {# Opens the same dialog as the "Available is negative" banner, even after "Leave it". #}
     <div class="small"><a href="#" class="link-danger" data-field="cover" hx-get="/funds/cover"
-       hx-target="#notice-dialog .modal-content" hx-swap="innerHTML">Cover from a fund</a></div>
+       hx-target="#dialog .modal-content" hx-swap="innerHTML">Cover from a fund</a></div>
     {% else %}
     <div class="small text-muted">Checking minus funds</div>
     {% endif %}
@@ -68,16 +68,16 @@
    "Once your bank is connected and synced, each month's spending against your Category budgets shows here.") }}
 {% else %}
 <div class="row g-3 mb-3" data-row="totals">
-  <div class="col-md-4"><div class="card money-card h-100"><div class="card-body">
+  <div class="col-md-4"><div class="card money-card"><div class="card-body">
     <div class="text-muted small">Money in</div>
     <div class="num amount-in" data-field="money-in">{{ budget.money_in_cents | dollars }}</div>
   </div></div></div>
-  <div class="col-md-4"><div class="card money-card h-100"><div class="card-body">
+  <div class="col-md-4"><div class="card money-card"><div class="card-body">
     <div class="text-muted small">Money out</div>
     <div class="num" data-field="money-out">{{ budget.money_out_cents | dollars }}</div>
     {% if budget.spent_from_funds_cents > 0 %}<div class="small text-muted" data-field="from-funds">includes {{ budget.spent_from_funds_cents | dollars }} spent from funds</div>{% endif %}
   </div></div></div>
-  <div class="col-md-4"><div class="card money-card h-100"><div class="card-body">
+  <div class="col-md-4"><div class="card money-card"><div class="card-body">
     <div class="text-muted small">Spending budget (Spending categories only)</div>
     {% if budget.spending.has_budget %}
     <div class="num"><span data-field="budget-spent">{{ budget.spending.budgeted_spent_cents | dollars }}</span>
@@ -127,7 +127,7 @@
 {# Read-only: what each Fund did this month. The layout lives in its own fragment. #}
 <section data-row="budget-funds">
   <h2 class="h5 mt-4 mb-2">Funds <a href="/funds" class="small fw-normal ms-2" data-field="manage">Manage funds</a></h2>
-  {% include "_budget_funds_cards.html" if funds_layout == "cards" else "_budget_funds_table.html" %}
+  {% include "_budget_funds_cards.html" if funds_layout() == "cards" else "_budget_funds_table.html" %}
 </section>
 {% endif %}
 <p class="text-muted small mt-4">Bars measure Spending categories only, against the categories that have a budget; a category without one shows its spending only. Money in is never netted against Money out. Changing a Category budget applies from the current month onward (<a href="/categories">edit budgets</a>).</p>

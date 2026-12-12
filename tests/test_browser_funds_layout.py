@@ -78,7 +78,7 @@ def test_the_owner_switches_funds_to_cards_and_back(live_server, page, screensho
     keep(screenshot("funds-cards"))
 
     christmas.get_by_role("button", name="Contribute").click()
-    dialog = page.locator("#fund-dialog")
+    dialog = page.locator("#dialog")
     amount = dialog.get_by_label("Amount")
     expect(amount).to_be_focused()
     amount.fill("100")

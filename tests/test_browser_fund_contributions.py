@@ -50,7 +50,7 @@ def test_contributing_withdrawing_and_undo(live_server, page, screenshot, fake_p
     keep(screenshot("list"))
 
     # Contribute: too much is refused, then a fitting amount goes in.
-    dialog = page.locator("#fund-dialog")
+    dialog = page.locator("#dialog")
     fund_row(page, "Christmas").get_by_role("button", name="Contribute").click()
     expect(dialog).to_be_visible()
     expect(dialog.get_by_role("heading")).to_have_text("Contribute to Christmas")

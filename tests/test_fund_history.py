@@ -26,7 +26,7 @@ def clock():
 @pytest.fixture
 def client(db_path, fake_plaid, clock, funds_layout):
     app = create_app(db_path=db_path, plaid=fake_plaid, access_token=FAKE_ACCESS_TOKEN, clock=clock)
-    use_funds_layout(db_path, funds_layout)
+    use_funds_layout(app, funds_layout)
     with TestClient(app) as c:
         yield c
 
