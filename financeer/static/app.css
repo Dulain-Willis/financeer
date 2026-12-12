@@ -52,3 +52,7 @@ body { background: #f5f6f8; }
 .money-card .num { font-size: 1.6rem; font-weight: 700; }
 .money-card .num.amount-in { color: #157347; }
 .money-card .num.neg-num { color: #dc3545; }  /* Available below $0 */
+/* Funds page (from prototypes-funds/assets/app.css) */
+.progress.fund { height: 10px; }
+.bar-fund { background: #0d6efd; }
+.bar-full { background: #198754; }

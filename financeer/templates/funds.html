@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Funds{% endblock %}
+{% block content %}
+<div class="d-flex align-items-center gap-3 mb-3">
+  <h1 class="h4 m-0">Funds</h1>
+  <button type="button" class="btn btn-dark btn-sm ms-auto" data-bs-toggle="modal" data-bs-target="#new-fund">
+    <i class="bi bi-plus-lg" aria-hidden="true"></i> New fund</button>
+</div>
+<div id="funds-list">
+{% include "_funds_list.html" %}
+</div>
+
+{# New fund. A refused fund swaps in the form again, showing why (static/app.js keeps the dialog open). #}
+<div class="modal fade" id="new-fund" tabindex="-1" aria-labelledby="new-fund-title"{% if error %} data-open{% endif %}>
+  <div class="modal-dialog"><div class="modal-content">
+    <div class="modal-header"><h5 class="modal-title" id="new-fund-title">New fund</h5>
+      <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    {% include "_new_fund_form.html" %}
+  </div></div>
+</div>
+{% endblock %}

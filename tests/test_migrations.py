@@ -102,3 +102,36 @@ def test_starting_twice_changes_nothing(db_path, fake_plaid):
 
     assert set_up.status_code == 200
     assert names.count("Pets") == 1
+
+
+def test_funds_arriving_keep_every_category_budget_transaction_and_change(db_path, fake_plaid):
+    """Funds rebuild the categories table: nothing that points at a category is lost."""
+    old_database(db_path, [1, 2, 3, 6, 7, 8, 9, 10], recorded_as="table")
+    with sqlite3.connect(db_path) as conn:
+        dining = conn.execute("SELECT id FROM categories WHERE name = 'Dining out'").fetchone()[0]
+        conn.execute("INSERT INTO category_budgets (category_id, effective_from, amount_cents) "
+                     "VALUES (?, '2026-11', 15000)", (dining,))
+        conn.execute("INSERT INTO saved_categorizations (matching_key, category_id) VALUES ('CORNER CAFE', ?)",
+                     (dining,))
+        conn.execute("INSERT INTO changes (id, kind, made_at, category_id, category_name, transaction_name, "
+                     "transaction_date) VALUES (1, 'single', '2026-12-03T10:00:00', ?, 'Dining out', "
+                     "'CORNER CAFE', '2026-12-02')", (dining,))
+        conn.execute("INSERT INTO change_prior_states VALUES (1, 'tx-old', NULL, 0)")
+        conn.execute("UPDATE categories SET archived = 1, archived_from = '2026-12' WHERE name = 'Gifts'")
+    with started(db_path, fake_plaid) as client:
+        categories = {r["id"]: r for r in rows(client.get("/categories").text)}
+        kept = row(client.get("/transactions?month=2026-12").text, "tx-old")
+        history = row(client.get("/transactions?month=2026-12").text, "change-1")
+        saved = client.get("/categories/saved").text
+        budget = client.get("/?month=2026-12").text
+        created = client.post("/funds", data={"name": "Car", "target": "1000"})
+
+    assert [r["name"] for r in categories.values() if r["id"].startswith("category-")] == [
+        "Paycheck", "Other income", "Rent", "Groceries", "Utilities", "Transportation", "Medical",
+        "Dining out", "Shopping", "Entertainment"]  # Gifts is still archived
+    assert categories[f"category-{dining}"]["budget"] == "150.00"
+    assert (kept["category"], kept["note"]) == ("Dining out", "kept")
+    assert history["text"] == "Set Dining out on CORNER CAFE (Dec 2)"
+    assert "CORNER CAFE" in saved and "Dining out" in saved
+    assert "$150.00" in budget
+    assert created.status_code in (200, 303)

@@ -170,7 +170,7 @@ def set_category_budget(conn: sqlite3.Connection, category_id: int, amount: str,
     months keep theirs. `amount` is what the owner typed ("250", "$1,200.50");
     empty or 0 means no budget. Raises BudgetError for anything else."""
     cents = parse_amount(amount)
-    if categorization.category(conn, category_id).type == INCOME and cents is not None:
+    if categorization.category(conn, category_id).type != SPENDING and cents is not None:
         raise BudgetError("Only Spending categories have a budget.")
     with db.transaction(conn):
         conn.execute(
