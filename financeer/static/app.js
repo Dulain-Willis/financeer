@@ -355,3 +355,21 @@ document.addEventListener("click", function (event) {
   newGroup.classList.add("d-none");
   select.classList.remove("d-none");
 });
+
+// ---- Funds page: the New fund dialog ------------------------------------------
+
+// A fund was created: close the dialog and empty it for the next one.
+document.body.addEventListener("fundSaved", function () {
+  var dialog = document.getElementById("new-fund");
+  if (!dialog) return;
+  bootstrap.Modal.getOrCreateInstance(dialog).hide();
+  var form = document.getElementById("new-fund-form");
+  form.querySelectorAll("input").forEach(function (input) { input.value = ""; });  // reset() would bring back a refused attempt
+  form.querySelector("[data-field=error]").textContent = "";
+});
+(function () {
+  var dialog = document.getElementById("new-fund");
+  if (!dialog) return;
+  if (dialog.hasAttribute("data-open")) bootstrap.Modal.getOrCreateInstance(dialog).show();  // a refused plain post
+  dialog.addEventListener("shown.bs.modal", function () { document.getElementById("fund-name").focus(); });
+})();

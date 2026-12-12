@@ -1,0 +1,33 @@
+{# The Funds table (the mockups' default layout). #}
+{% if not funds %}
+{% from "_empty_state.html" import empty_state %}
+{{ empty_state("bi-piggy-bank", "No funds yet",
+   "A fund sets part of your checking aside for something like Car, Christmas or Emergency. Click New fund to start one.") }}
+{% else %}
+<div class="card">
+  <table class="table mb-0 align-middle">
+    <thead><tr><th>Fund</th><th style="width:28%">Toward target</th><th class="text-end">Balance</th>
+      <th class="text-end">Target</th><th>Monthly</th></tr></thead>
+    <tbody>
+      {% for f in funds %}
+      <tr data-row="fund-{{ f.id }}">
+        <td><b data-field="name">{{ f.name }}</b>{% if f.full %} <span class="badge text-bg-success">Full</span>{% endif %}</td>
+        <td>
+          <div class="progress fund" role="progressbar" aria-label="Toward target" aria-valuenow="{{ f.percent }}"
+               aria-valuemin="0" aria-valuemax="100">
+            <div class="progress-bar {{ 'bar-full' if f.full else 'bar-fund' }}" style="width:{{ f.percent }}%"></div>
+          </div>
+        </td>
+        <td class="text-end amount fw-bold" data-field="balance">{{ f.balance_cents | dollars }}</td>
+        <td class="text-end amount" data-field="target">{{ f.target_cents | dollars }}</td>
+        <td class="small" data-field="monthly">
+          {%- if not f.monthly_cents %}<span class="text-muted">No monthly contribution</span>
+          {%- elif f.full %}<span class="text-muted">+{{ f.monthly_cents | dollars }} on the 1st &middot; paused, target reached</span>
+          {%- else %}+{{ f.monthly_cents | dollars }} on the 1st{% endif -%}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}

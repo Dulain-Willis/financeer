@@ -9,11 +9,11 @@ def test_navigation_reaches_every_page(live_server, page, screenshot):
     nav = page.get_by_role("navigation")
     names = [link.get_attribute("aria-label") or link.inner_text()
              for link in nav.locator(".nav-link").all()]
-    assert names == ["Budget", "Transactions", "Categories", "Settings"]
+    assert names == ["Budget", "Transactions", "Funds", "Categories", "Settings"]
     expect(nav.get_by_role("link", name="Budget")).to_have_attribute("aria-current", "page")
     screenshot("budget")
 
-    for name in ["Transactions", "Categories", "Settings"]:
+    for name in ["Transactions", "Funds", "Categories", "Settings"]:
         nav.get_by_role("link", name=name).click()
         expect(page.get_by_role("heading", level=1)).to_have_text(name)
         expect(nav.get_by_role("link", name=name)).to_have_attribute("aria-current", "page")

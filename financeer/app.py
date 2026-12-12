@@ -24,7 +24,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from financeer import budget, categorization, change_history, connection, daily, db, money, months, sync, transactions
+from financeer import (budget, categorization, change_history, connection, daily, db, funds, money, months, sync,
+                       transactions)
 from financeer.categorization import CategoryError, NotFound
 from financeer.plaid_adapter import PlaidAdapter, PlaidError
 
@@ -388,6 +389,38 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         with closing(db.connect(db_path)) as conn:
             return change_categories(request, conn, lambda: categorization.delete_saved_categorization(conn, saved_id),
                                      "saved")
+
+    def funds_page(request: Request, conn, error: str | None = None, typed: dict | None = None,
+                   toast: str | None = None) -> Response:
+        """The Funds page. After a change, HTMX gets only the list (and a toast);
+        a refused one answers 422 with the New fund form showing why."""
+        context = {"section": "funds", "funds": funds.funds(conn), "error": error, "typed": typed or {}}
+        if error:
+            fragment = "_new_fund_form.html" if is_htmx(request) else "funds.html"
+            return templates.TemplateResponse(request, fragment, context, status_code=422)
+        if toast:
+            # The dialog's form posted: the new list goes in its place on the page.
+            return templates.TemplateResponse(request, "_funds_list.html", context, headers={
+                "HX-Retarget": "#funds-list", "HX-Reswap": "innerHTML",
+                "HX-Trigger": json.dumps({"showToast": {"message": toast}, "fundSaved": True})})
+        return templates.TemplateResponse(request, "funds.html", context)
+
+    @app.get("/funds", response_class=HTMLResponse)
+    def funds_list(request: Request):
+        with closing(db.connect(db_path)) as conn:
+            return funds_page(request, conn)
+
+    @app.post("/funds")
+    def create_fund(request: Request, name: str = Form(""), target: str = Form(""), monthly: str = Form("")):
+        """The New fund dialog."""
+        with closing(db.connect(db_path)) as conn:
+            try:
+                funds.create(conn, name, target, monthly)
+            except CategoryError as error:  # a FundError, or the name is taken
+                return funds_page(request, conn, str(error), {"name": name, "target": target, "monthly": monthly})
+            if not is_htmx(request):
+                return RedirectResponse("/funds", status_code=303)
+            return funds_page(request, conn, toast=f"Created {' '.join(name.split())}.")
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request, synced: int | None = None):
