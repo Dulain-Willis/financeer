@@ -83,13 +83,17 @@ def groups(conn: sqlite3.Connection) -> list[Group]:
 
 
 def picker_sections(conn: sqlite3.Connection) -> list[PickerSection]:
-    """The category dropdown: Income, then each group, then "No group". Empty headings are left out."""
+    """The category dropdown: Income, then each group, then "No group", then
+    "Funds" (Funds that are not archived). Empty headings are left out."""
     all_categories = categories(conn)
     sections = [PickerSection("Income", [c for c in all_categories if c.type == INCOME])]
     for group in groups(conn):
         sections.append(PickerSection(group.name, [c for c in all_categories if c.group_id == group.id]))
     sections.append(PickerSection("No group", [c for c in all_categories
                                                if c.type == SPENDING and c.group_id is None]))
+    sections.append(PickerSection("Funds", [
+        Category(r["id"], r["name"], r["type"], None, None) for r in conn.execute(
+            "SELECT id, name, type FROM categories WHERE type = ? AND archived = 0 ORDER BY id", (FUND,))]))
     return [s for s in sections if s.categories]
 
 
