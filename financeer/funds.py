@@ -32,6 +32,8 @@ CONTRIBUTION = "contribution"  # a Fund contribution by hand, the starting amoun
 MONTHLY = "monthly"  # a Monthly fund contribution (#32)
 WITHDRAWAL = "withdrawal"  # a Fund withdrawal
 TARGET = "target"  # the Fund target from this moment on (amount_cents is the target)
+# Not a ledger kind: a transaction categorized into the Fund, as the walk sees it.
+TRANSACTION = "transaction"
 
 
 class FundError(CategoryError):
@@ -215,7 +217,8 @@ class _Event:
     seq: int  # order among events at the same time
     fund_id: int
     kind: str  # a key of _STEPS
-    cents: int  # an entry's amount (always positive; the kind gives its direction)
+    cents: int  # an entry's amount (always positive; the kind gives its direction);
+    #             a transaction's amount is signed (negative = money out of the Fund)
 
 
 @dataclass
@@ -226,11 +229,25 @@ class _State:
 
 
 def _history(conn: sqlite3.Connection, until: str | None = None) -> list[_Event]:
-    """Every Fund's history in the order it happened, up to `until` (ISO time, inclusive)."""
-    rows = conn.execute(
-        "SELECT id, fund_id, kind, amount_cents, at FROM fund_entries WHERE ? IS NULL OR at <= ?"
-        " ORDER BY at, id", (until, until)).fetchall()
-    return [_Event(r["at"], r["id"], r["fund_id"], r["kind"], r["amount_cents"]) for r in rows]
+    """Every Fund's history in the order it happened, up to `until` (ISO time, inclusive).
+
+    Ledger entries carry the moment they were made. Transactions (posted and
+    pending; a pending one the bank drops is deleted by sync, so it stops
+    counting) only have a date: one counts at the end of its day, so a charge
+    comes after the owner's entries made that day, and never before the Fund
+    existed (one dated earlier counts just after the Fund's creation). At the
+    same moment, ledger entries come before transactions."""
+    entries = [_Event(r["at"], r["id"], r["fund_id"], r["kind"], r["amount_cents"]) for r in conn.execute(
+        "SELECT id, fund_id, kind, amount_cents, at FROM fund_entries")]
+    created = {}
+    for entry in entries:
+        created[entry.fund_id] = min(created.get(entry.fund_id, entry.at), entry.at)
+    spent = [_Event(max(r["date"] + "T23:59:59.999999", created.get(r["category_id"], "")), r["id"],
+                    r["category_id"], TRANSACTION, r["amount_cents"]) for r in conn.execute(
+        "SELECT t.id, t.category_id, t.amount_cents, t.date FROM transactions t"
+        " JOIN categories c ON c.id = t.category_id WHERE c.type = ?", (FUND,))]
+    return sorted((e for e in entries + spent if until is None or e.at <= until),
+                  key=lambda e: (e.at, e.kind == TRANSACTION, e.seq))
 
 
 def _walk(conn: sqlite3.Connection, until: str | None = None) -> dict[int, _State]:
@@ -254,7 +271,13 @@ def _take_out(state: _State, event: _Event) -> None:
     state.balance_cents -= event.cents
 
 
-_STEPS = {TARGET: _set_target, CONTRIBUTION: _put_in, MONTHLY: _put_in, WITHDRAWAL: _take_out}
+def _transaction(state: _State, event: _Event) -> None:
+    """A charge lowers the Fund, a refund raises it. (#27: the $0 floor; #29/#30: the target.)"""
+    state.balance_cents += event.cents
+
+
+_STEPS = {TARGET: _set_target, CONTRIBUTION: _put_in, MONTHLY: _put_in, WITHDRAWAL: _take_out,
+          TRANSACTION: _transaction}
 
 
 # ---- helpers ---------------------------------------------------------------------
