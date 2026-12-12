@@ -22,7 +22,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 
-from financeer import categorization, checking, connection, db
+from financeer import categorization, checking, connection, db, funds
 from financeer.matching import matching_key
 from financeer.plaid_adapter import LOGIN_REQUIRED, UNREACHABLE, PlaidAdapter, PlaidError, PlaidTransaction
 
@@ -52,7 +52,7 @@ def sync(conn: sqlite3.Connection, plaid: PlaidAdapter, access_token: str, now: 
         if state["new_connection"]:
             _take_over_existing_rows(conn, changes.added)
         for tx in changes.added + changes.modified:
-            _upsert(conn, tx)
+            _upsert(conn, tx, now)
         for plaid_id in changes.removed:
             conn.execute("DELETE FROM transactions WHERE plaid_id = ?", (plaid_id,))
         if account:
@@ -106,8 +106,9 @@ def _take_over_existing_rows(conn: sqlite3.Connection, added: list[PlaidTransact
         conn.execute("UPDATE change_prior_states SET plaid_id = ? WHERE plaid_id = ?", (tx.plaid_id, old["plaid_id"]))
 
 
-def _upsert(conn: sqlite3.Connection, tx: PlaidTransaction) -> None:
-    """Insert or update by Plaid id. Only Plaid's fields change on update."""
+def _upsert(conn: sqlite3.Connection, tx: PlaidTransaction, now: datetime) -> None:
+    """Insert or update by Plaid id. Only Plaid's fields change on update.
+    A new row records when the app first saw it (seen_at: where the Funds walk places it)."""
     plaid_fields = {
         "plaid_id": tx.plaid_id,
         "date": tx.date,
@@ -127,9 +128,9 @@ def _upsert(conn: sqlite3.Connection, tx: PlaidTransaction) -> None:
     placeholders = ", ".join(f":{c}" for c in plaid_fields)
     updates = ", ".join(f"{c} = excluded.{c}" for c in plaid_fields if c != "plaid_id")
     conn.execute(
-        f"INSERT INTO transactions ({columns}) VALUES ({placeholders}) "
+        f"INSERT INTO transactions ({columns}, seen_at) VALUES ({placeholders}, :seen_at) "
         f"ON CONFLICT (plaid_id) DO UPDATE SET {updates}",
-        plaid_fields,
+        plaid_fields | {"seen_at": now.isoformat(timespec="microseconds")},
     )
     if tx.pending_plaid_id:
         _carry_over_from_pending(conn, posted_id=tx.plaid_id, pending_id=tx.pending_plaid_id)
@@ -138,7 +139,8 @@ def _upsert(conn: sqlite3.Connection, tx: PlaidTransaction) -> None:
 
 
 def _carry_over_from_pending(conn: sqlite3.Connection, posted_id: str, pending_id: str) -> None:
-    """Give the posted transaction the owner fields of the pending one it replaces."""
+    """Give the posted transaction the owner fields of the pending one it replaces,
+    and the moment the pending one was first seen (so it keeps its place in a Fund's history)."""
     conn.execute(
         """
         UPDATE transactions
@@ -151,3 +153,9 @@ def _carry_over_from_pending(conn: sqlite3.Connection, posted_id: str, pending_i
         """,
         (pending_id, posted_id),
     )
+    conn.execute(
+        "UPDATE transactions SET seen_at = COALESCE((SELECT seen_at FROM transactions WHERE plaid_id = ?), seen_at)"
+        " WHERE plaid_id = ?",
+        (pending_id, posted_id),
+    )
+    funds.transaction_posted(conn, pending_id, posted_id)
