@@ -417,7 +417,7 @@ document.body.addEventListener("fundSaved", function () {
   if (dialog.hasAttribute("data-open")) bootstrap.Modal.getOrCreateInstance(dialog).show();  // a refused plain post
   dialog.addEventListener("shown.bs.modal", function () { document.getElementById("fund-name").focus(); });
 })();
-// Contribute / Withdraw / Settings: the row's button or menu loads the dialog's content, then it opens.
+// Contribute / Withdraw / Settings / History: the row's button or menu loads the dialog's content, then it opens.
 (function () {
   var dialog = document.getElementById("fund-dialog");
   if (!dialog) return;

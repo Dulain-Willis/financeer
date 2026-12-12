@@ -10,14 +10,14 @@ what it returns; they never decide anything about a Fund themselves.
 
 Its interface, as the spec grows it:
 - reading: `funds` (each Fund with its Current fund balance), `fund`,
-  `in_funds`, `available`, `balances`; later per-month activity and the open
-  notices;
+  `in_funds`, `available`, `balances`, `history` (a Fund's last six months);
+  later per-month activity and the open notices;
 - previews for popups: `preview` (what a proposed category change would do to
   every Fund it touches: below $0 or past its target, and by how much),
   `Overspend` and `confirm_overspends`;
+- notices: `notices` (the open banners) and `answer_notice`;
 - commands: `create`, `contribute`, `withdraw`, `undo`, `change_settings`
-  (with `target_preview` for its warning); later archive, restore, delete
-  and answer a notice. Each validates what the owner
+  (with `target_preview` for its warning); later archive, restore and delete. Each validates what the owner
   typed and raises FundError, whose message is shown to the owner.
 
 The Current fund balance is never stored. It is derived by `_walk`, which
@@ -25,8 +25,8 @@ replays every Fund's history in time order: the fund ledger (the fund_entries
 table) and, from ticket #26, the transactions in the Fund. See "The walk" below.
 """
 import sqlite3
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 
 from financeer import categorization, checking, db, money
@@ -175,33 +175,95 @@ def month_activity(conn: sqlite3.Connection, month: str) -> list[FundMonth]:
     one that had activity that month."""
     first = date.fromisoformat(month + "-01")
     next_first = (first + timedelta(days=32)).replace(day=1)
-    before = (first - timedelta(days=1)).isoformat() + _END_OF_DAY  # the last moment of the month before
     until = (next_first - timedelta(days=1)).isoformat() + _END_OF_DAY  # the month's last moment
-    start, end = _walk(conn, before), _walk(conn, until)
-    added: dict[int, int] = {}
-    spent: dict[int, int] = {}
-    existed = set()
-    for event in _history(conn, until):
-        existed.add(event.fund_id)
-        if event.at <= before:
+    steps: list[_Step] = []
+    end = _walk(conn, until, steps=steps)
+    seen: dict[int, dict] = {}  # fund id -> what its steps add up to
+    for step in steps:
+        event = step.event
+        fund = seen.setdefault(event.fund_id, {"start": 0, "added": 0, "spent": 0, "over": 0, "active": False})
+        if event.at < first.isoformat():
+            fund["start"] = step.balance_after_cents
             continue
+        fund["active"] = fund["active"] or event.kind != TARGET
         if event.kind in (CONTRIBUTION, MONTHLY):
-            added[event.fund_id] = added.get(event.fund_id, 0) + event.cents
+            fund["added"] += event.cents
         elif event.kind == WITHDRAWAL:
-            added[event.fund_id] = added.get(event.fund_id, 0) - event.cents
+            fund["added"] -= event.cents
         elif event.kind == TRANSACTION:
-            spent[event.fund_id] = spent.get(event.fund_id, 0) - event.cents
+            fund["spent"] -= event.cents
+        fund["over"] += step.below_zero_cents
     shown = []
     for r in conn.execute("SELECT id, name, archived FROM categories WHERE type = ? ORDER BY id", (FUND,)):
-        fund_id = r["id"]
-        active = fund_id in added or fund_id in spent
-        if fund_id not in existed or (r["archived"] and not active):
+        fund = seen.get(r["id"])
+        if fund is None or (r["archived"] and not fund["active"]):
             continue
-        shown.append(FundMonth(
-            fund_id, r["name"], bool(r["archived"]), end[fund_id].target_cents, start[fund_id].balance_cents,
-            added.get(fund_id, 0), spent.get(fund_id, 0), end[fund_id].balance_cents,
-            end[fund_id].below_zero_cents - start[fund_id].below_zero_cents))
+        state = end[r["id"]]
+        shown.append(FundMonth(r["id"], r["name"], bool(r["archived"]), state.target_cents, fund["start"],
+                               fund["added"], fund["spent"], state.balance_cents, fund["over"]))
     return shown
+
+
+# ---- history ---------------------------------------------------------------------
+
+HISTORY_MONTHS = 6  # History shows this month and the five before it
+
+
+@dataclass(frozen=True)
+class HistoryLine:
+    """One line of a Fund's History."""
+    day: str  # ISO date it counted in the Fund
+    what: str
+    cents: int | None  # what it did to the Fund (signed); None: nothing (a target change, a note)
+    pending: bool = False  # a pending transaction
+    note: bool = False  # a note about the line above it (how much of an overspend came out of Available)
+
+
+def history(conn: sqlite3.Connection, fund_id: int, now: datetime) -> list[HistoryLine]:
+    """A Fund's last HISTORY_MONTHS months (from the 1st), newest first: Fund contributions,
+    Monthly fund contributions, Fund withdrawals, target changes and the transactions in it,
+    each overspend followed by a note saying how much came out of Available. Raises NotFound."""
+    name = fund(conn, fund_id).name
+    steps: list[_Step] = []
+    _walk(conn, steps=steps)
+    steps = [s for s in steps if s.event.fund_id == fund_id]
+    month = now.year * 12 + now.month - 1 - (HISTORY_MONTHS - 1)
+    since = f"{month // 12:04d}-{month % 12 + 1:02d}-01"
+    created = steps[0].event.at if steps else ""
+    first_target = next((s.event.seq for s in steps if s.event.kind == TARGET), None)
+    transactions = {r["id"]: r for r in conn.execute(
+        "SELECT t.id, t.pending, COALESCE(d.name, t.merchant_name, t.name) AS shown FROM transactions t"
+        " LEFT JOIN display_names d ON d.matching_key = t.matching_key WHERE t.category_id = ?", (fund_id,))}
+    lines = []
+    for step in steps:
+        event, day = step.event, step.event.at[:10]
+        if day < since or (event.kind == TARGET and event.seq == first_target):
+            continue
+        moved = step.balance_after_cents - step.balance_before_cents
+        if event.kind == TRANSACTION:
+            tx = transactions[event.seq]
+            lines.append(HistoryLine(day, tx["shown"], event.cents, bool(tx["pending"])))
+        elif event.kind == TARGET:
+            back = f": {money.unsigned(-moved)} went back to Available" if moved else ""
+            lines.append(HistoryLine(day, f"Target changed to {money.unsigned(event.cents)}{back}", moved or None))
+        elif event.kind == CONTRIBUTION and event.at == created:
+            lines.append(HistoryLine(day, "Starting amount", moved))
+        else:
+            lines.append(HistoryLine(day, _HISTORY_WHAT.get(event.kind, event.kind.capitalize()), moved))
+        if step.below_zero_cents:
+            lines.append(HistoryLine(day, f"{name} only had {money.unsigned(step.balance_before_cents)}, so "
+                                          f"{money.unsigned(step.below_zero_cents)} came out of Available", None, note=True))
+    # Newest first; a note stays under its line.
+    grouped = []
+    for line in lines:
+        if line.note:
+            grouped[-1].append(line)
+        else:
+            grouped.append([line])
+    return [line for group in reversed(grouped) for line in group]
+
+
+_HISTORY_WHAT = {CONTRIBUTION: "Contribution", MONTHLY: "Monthly contribution", WITHDRAWAL: "Withdrawal"}
 
 
 # ---- commands --------------------------------------------------------------------
@@ -436,11 +498,11 @@ def confirm_overspends(conn: sqlite3.Connection, confirmed: Preview, now: dateti
 
 @dataclass(frozen=True)
 class _Overspend:
-    """A transaction the walk found taking its Fund below $0 (for #28's notice)."""
+    """A transaction the walk found taking its Fund below $0 (for the "overspent without you" notice)."""
     plaid_id: str
     fund_id: int
     cents: int  # how much of it came out of Available
-    confirmed_cents: int  # the most the owner confirmed in a popup for it (0: never)
+    confirmed_cents: int  # the most the owner confirmed (popup) or acknowledged (banner) for it (0: never)
 
     @property
     def confirmed(self) -> bool:
@@ -450,7 +512,7 @@ class _Overspend:
 def _overspends(conn: sqlite3.Connection) -> list[_Overspend]:
     """Every overspend in the history now, each with what the owner confirmed
     for it. A confirmation made while the transaction was pending still counts
-    after it posts. #28 derives "overspent without you" from the unconfirmed ones."""
+    after it posts. The "overspent without you" notice comes from the unconfirmed ones."""
     found = []
     for fund_id, state in _walk(conn).items():
         for row_id, cents in state.overflows.items():
@@ -462,6 +524,109 @@ def _overspends(conn: sqlite3.Connection) -> list[_Overspend]:
                 (fund_id, tx["plaid_id"], tx["pending_plaid_id"] or tx["plaid_id"])).fetchone()[0]
             found.append(_Overspend(tx["plaid_id"], fund_id, cents, confirmed))
     return found
+
+
+# ---- notices ------------------------------------------------------------------------
+#
+# Anything that needs the owner's decision while they weren't there shows as a
+# banner under the navbar on every page (the base template), until answered.
+# Notices are derived on each request from what the app already knows; only the
+# owner's answers are stored. Each kind of notice is a `_NoticeKind` in
+# `_NOTICE_KINDS` (banner order): `find` derives its open notices, `answer`
+# records the owner's answer (inside a database transaction) and returns the
+# toast's message. A notice's `key` names exactly what the owner saw (here: the
+# Fund and the amount), so an answer to a notice that changed meanwhile is
+# refused rather than applied to something the owner never saw.
+
+
+@dataclass(frozen=True)
+class NoticeAnswer:
+    """One button on a banner."""
+    value: str  # what the button posts as `answer`
+    label: str
+    style: str  # Bootstrap button classes, like "btn-warning"
+
+
+@dataclass(frozen=True)
+class Notice:
+    """One open notice, shown as a banner."""
+    kind: str  # a key of _NOTICE_KINDS
+    key: str  # which one, and exactly what it says (see above)
+    tone: str  # the banner's Bootstrap colour: "warning", "danger", "info"
+    icon: str  # a Bootstrap icon, like "bi-exclamation-triangle"
+    title: str  # the bold first sentence
+    detail: str
+    answers: tuple[NoticeAnswer, ...]
+
+    @property
+    def id(self) -> str:
+        return f"{self.kind}-{self.key}"
+
+
+class NoticeChanged(FundError):
+    """The owner answered a notice that has changed or gone since they saw it."""
+
+
+@dataclass(frozen=True)
+class _NoticeKind:
+    find: Callable[[sqlite3.Connection], list[Notice]]
+    answer: Callable[[sqlite3.Connection, Notice, str, datetime], str]
+
+
+def notices(conn: sqlite3.Connection) -> list[Notice]:
+    """Every open notice, in banner order."""
+    return [notice for kind in _NOTICE_KINDS.values() for notice in kind.find(conn)]
+
+
+def answer_notice(conn: sqlite3.Connection, kind: str, key: str, answer: str, now: datetime) -> str:
+    """The owner clicked `answer` on the banner (`kind`, `key`). Returns the
+    toast's message. Raises NoticeChanged, changing nothing, when that notice is
+    no longer open as the owner saw it, or does not offer that answer."""
+    with db.transaction(conn):
+        found = _NOTICE_KINDS.get(kind)
+        notice = next((n for n in found.find(conn) if n.key == key), None) if found else None
+        if notice is None or answer not in {a.value for a in notice.answers}:
+            raise NoticeChanged("That notice changed since you saw it. Here it is as it is now.")
+        return found.answer(conn, notice, answer, now)
+
+
+# "Overspent without you": a transaction took a Fund below $0, and the owner
+# didn't confirm it in the overspend popup (a saved categorization during sync,
+# the bank changing an amount, an Undo). One banner per Fund, for the money
+# that came out of Available beyond what the owner confirmed. Acknowledging it
+# records a confirmation for each such overspend, exactly as the popup does.
+OVERSPENT = "overspent"
+ACKNOWLEDGE = "acknowledge"
+
+
+def _overspent_notices(conn: sqlite3.Connection) -> list[Notice]:
+    extra = {}
+    for overspend in _overspends(conn):
+        if not overspend.confirmed:
+            extra[overspend.fund_id] = extra.get(overspend.fund_id, 0) + overspend.cents - overspend.confirmed_cents
+    names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM categories WHERE type = ?", (FUND,))}
+    return [Notice(OVERSPENT, f"{fund_id}-{cents}", "warning", "bi-exclamation-triangle",
+                   f"{names[fund_id]} was overspent by {money.unsigned(cents)}.",
+                   f"A charge put into {names[fund_id]} while you weren't here was more than it had, "
+                   f"so {money.unsigned(cents)} came out of Available.",
+                   (NoticeAnswer(ACKNOWLEDGE, "OK, got it", "btn-warning"),))
+            for fund_id, cents in sorted(extra.items())]
+
+
+def _acknowledge_overspent(conn: sqlite3.Connection, notice: Notice, answer: str, now: datetime) -> str:
+    fund_id, cents = (int(part) for part in notice.key.split("-"))
+    conn.executemany("INSERT INTO overspend_confirmations (plaid_id, fund_id, cents, at) VALUES (?, ?, ?, ?)",
+                     [(o.plaid_id, fund_id, o.cents, now.isoformat(timespec="microseconds"))
+                      for o in _overspends(conn) if o.fund_id == fund_id and not o.confirmed])
+    name = conn.execute("SELECT name FROM categories WHERE id = ?", (fund_id,)).fetchone()["name"]
+    return f"Noted: {money.unsigned(cents)} came out of Available for {name}."
+
+
+# Banner order. #33 (short on the 1st), #31 (Available is negative) and #30
+# (over target without you) add their kinds here.
+_NOTICE_KINDS: dict[str, _NoticeKind] = {
+    OVERSPENT: _NoticeKind(_overspent_notices, _acknowledge_overspent),
+}
 
 
 # ---- monthly fund contributions ----------------------------------------------------
@@ -562,6 +727,16 @@ class _State:
     overflows: dict[int, int] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class _Step:
+    """What one event did to its Fund during the walk."""
+    event: _Event
+    balance_before_cents: int
+    balance_after_cents: int
+    below_zero_cents: int  # how much of it came out of Available because the Fund hit $0
+    past_target_cents: int  # how much of it stayed in Available because the Fund hit its target
+
+
 def _history(conn: sqlite3.Connection, until: str | None = None,
              moves: Mapping[str, int | None] | None = None) -> list[_Event]:
     """Every Fund's history in the order it happened, up to `until` (ISO time, inclusive).
@@ -593,13 +768,20 @@ def _history(conn: sqlite3.Connection, until: str | None = None,
 
 
 def _walk(conn: sqlite3.Connection, until: str | None = None,
-          moves: Mapping[str, int | None] | None = None) -> dict[int, _State]:
+          moves: Mapping[str, int | None] | None = None, steps: list["_Step"] | None = None) -> dict[int, _State]:
     """Every Fund's state (archived ones too) after its history up to `until` (None: everything so far),
-    with `moves` as in `_history`."""
+    with `moves` as in `_history`. Given a `steps` list, appends what each event did to its Fund, in
+    walk order (for History, #34, and the Budget page's per-month activity, #36)."""
     states = {r["id"]: _State(r["fund_target_cents"])
               for r in conn.execute("SELECT id, fund_target_cents FROM categories WHERE type = ?", (FUND,))}
     for event in _history(conn, until, moves):
-        _STEPS[event.kind](states[event.fund_id], event)
+        state = states[event.fund_id]
+        before = _Step(event, state.balance_cents, state.balance_cents, state.below_zero_cents, state.past_target_cents)
+        _STEPS[event.kind](state, event)
+        if steps is not None:
+            steps.append(replace(before, balance_after_cents=state.balance_cents,
+                                 below_zero_cents=state.below_zero_cents - before.below_zero_cents,
+                                 past_target_cents=state.past_target_cents - before.past_target_cents))
     return states
 
 

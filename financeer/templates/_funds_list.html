@@ -39,6 +39,8 @@
             <button type="button" class="btn btn-link btn-sm text-dark" data-bs-toggle="dropdown" aria-expanded="false"
                     aria-label="More for {{ f.name }}" data-action="menu"><i class="bi bi-three-dots" aria-hidden="true"></i></button>
             <ul class="dropdown-menu dropdown-menu-end">
+              <li><button type="button" class="dropdown-item" data-action="history"
+                          hx-get="/funds/{{ f.id }}/history" hx-target="#fund-dialog .modal-content">History</button></li>
               <li><button type="button" class="dropdown-item" data-action="settings"
                           hx-get="/funds/{{ f.id }}/settings" hx-target="#fund-dialog .modal-content">Settings</button></li>
             </ul>
