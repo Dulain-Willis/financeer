@@ -185,6 +185,54 @@ def undo(conn: sqlite3.Connection, entry_id: int) -> str:
     return "Contribution undone" if entry["kind"] == CONTRIBUTION else "Withdrawal undone"
 
 
+# ---- monthly fund contributions ----------------------------------------------------
+#
+# The daily jobs call `run_monthly` after the sync. A monthly_runs row per month
+# (status done / waiting / skipped) makes it run exactly once per month, as soon
+# as the app is up on or after the 1st, surviving restarts. It never retries a
+# month on its own: a "waiting" month stays waiting until the owner decides (#33).
+
+RUN_DONE = "done"  # set aside (or nothing was due)
+RUN_WAITING = "waiting"  # short on the 1st: nothing set aside, waiting for the owner's decision (#33)
+RUN_SKIPPED = "skipped"  # the owner skipped the month (#33)
+
+
+def run_monthly(conn: sqlite3.Connection, now: datetime) -> None:
+    """Set aside this month's Monthly fund contributions, unless this month was already handled.
+
+    Each Fund created before the 1st gets min(monthly amount, room to its target).
+    When Available cannot cover the total, nothing is set aside and the month is
+    recorded as waiting for a decision. Until a Checking balance has been read,
+    nothing happens (the month is handled once one is known)."""
+    month = f"{now:%Y-%m}"
+    with db.transaction(conn):
+        if conn.execute("SELECT 1 FROM monthly_runs WHERE month = ?", (month,)).fetchone():
+            return
+        free = available(conn)
+        if free is None:
+            return
+        due = _monthly_due(conn, f"{month}-01T00:00:00")
+        total = sum(due.values())
+        status = RUN_DONE if total <= free else RUN_WAITING
+        conn.execute("INSERT INTO monthly_runs (month, status, ran_at, due_cents, available_cents)"
+                     " VALUES (?, ?, ?, ?, ?)",
+                     (month, status, now.isoformat(timespec="microseconds"), total, free))
+        if status == RUN_DONE:
+            for fund_id, cents in due.items():
+                _record(conn, fund_id, MONTHLY, cents, now)
+
+
+def _monthly_due(conn: sqlite3.Connection, month_start: str) -> dict[int, int]:
+    """{fund_id: cents} each Fund's Monthly fund contribution, capped at its room to the
+    target, for Funds created before `month_start` (a Fund created mid-month waits for
+    the next 1st). Funds with nothing due are left out."""
+    created_before = {r["fund_id"] for r in conn.execute(
+        "SELECT fund_id FROM fund_entries GROUP BY fund_id HAVING MIN(at) < ?", (month_start,))}
+    due = {f.id: min(f.monthly_cents, f.room_cents)
+           for f in funds(conn) if f.monthly_cents and f.id in created_before}
+    return {fund_id: cents for fund_id, cents in due.items() if cents > 0}
+
+
 # ---- the walk --------------------------------------------------------------------
 #
 # Every balance comes from replaying history, so recategorizing, sync changes,

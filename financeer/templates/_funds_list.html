@@ -15,7 +15,7 @@
     <tbody>
       {% for f in funds %}
       <tr data-row="fund-{{ f.id }}">
-        <td><b data-field="name">{{ f.name }}</b>{% if f.full %} <span class="badge text-bg-success">Full</span>{% endif %}</td>
+        <td><b data-field="name">{{ f.name }}</b>{% if f.full %} <span class="badge text-bg-success" data-field="full">Full</span>{% endif %}</td>
         <td>
           <div class="progress fund" role="progressbar" aria-label="Toward target" aria-valuenow="{{ f.percent }}"
                aria-valuemin="0" aria-valuemax="100">
