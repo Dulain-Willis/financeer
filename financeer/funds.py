@@ -16,8 +16,8 @@ Its interface, as the spec grows it:
   every Fund it touches: below $0 or past its target, and by how much),
   `Overspend` and `confirm_overspends`;
 - commands: `create`, `contribute`, `withdraw`, `undo`, `change_settings`
-  (with `target_preview` for its warning); later archive, restore, delete
-  and answer a notice. Each validates what the owner
+  (with `target_preview` for its warning), `archive`, `restore`, `delete`
+  (with `archived_funds` for the Archived section); later answer a notice. Each validates what the owner
   typed and raises FundError, whose message is shown to the owner.
 
 The Current fund balance is never stored. It is derived by `_walk`, which
@@ -37,6 +37,8 @@ CONTRIBUTION = "contribution"  # a Fund contribution by hand, the starting amoun
 MONTHLY = "monthly"  # a Monthly fund contribution (#32)
 WITHDRAWAL = "withdrawal"  # a Fund withdrawal
 TARGET = "target"  # the Fund target from this moment on (amount_cents is the target)
+ARCHIVE = "archive"  # archived: from here on the Fund stays at $0 (amount_cents is 0) (#35)
+RESTORE = "restore"  # restored: the Fund counts again, from $0 (amount_cents is 0) (#35)
 # Not a ledger kind: a transaction categorized into the Fund, as the walk sees it.
 TRANSACTION = "transaction"
 
@@ -78,6 +80,7 @@ class Fund:
     target_cents: int
     monthly_cents: int | None  # None: no Monthly fund contribution
     balance_cents: int  # the Current fund balance, derived
+    deletable: bool = False  # no transaction, saved categorization or recent change uses it (#35)
 
     @property
     def full(self) -> bool:
@@ -107,10 +110,40 @@ class Moved:
 def funds(conn: sqlite3.Connection) -> list[Fund]:
     """Funds that are not archived, in the order they were created."""
     walked = _walk(conn)
+    in_use = categorization.categories_in_use(conn)
     rows = conn.execute(
         "SELECT id, name, fund_target_cents, fund_monthly_cents FROM categories"
         " WHERE type = ? AND archived = 0 ORDER BY id", (FUND,)).fetchall()
-    return [Fund(r["id"], r["name"], r["fund_target_cents"], r["fund_monthly_cents"], walked[r["id"]].balance_cents)
+    return [Fund(r["id"], r["name"], r["fund_target_cents"], r["fund_monthly_cents"], walked[r["id"]].balance_cents,
+                 r["id"] not in in_use)
+            for r in rows]
+
+
+@dataclass(frozen=True)
+class ArchivedFund:
+    """A Fund in the Funds page's Archived section. It holds $0 and keeps its settings for a Restore."""
+    id: int
+    name: str
+    target_cents: int
+    monthly_cents: int | None
+    balance_cents: int  # always $0: everything since the archive passed through to Available
+    archived_at: datetime | None  # when it was last archived
+    deletable: bool  # no transaction, saved categorization or recent change uses it
+
+
+def archived_funds(conn: sqlite3.Connection) -> list[ArchivedFund]:
+    """Archived Funds, the most recently archived first."""
+    walked = _walk(conn)
+    in_use = categorization.categories_in_use(conn)
+    rows = conn.execute(
+        "SELECT c.id, c.name, c.fund_target_cents, c.fund_monthly_cents,"
+        " (SELECT MAX(at) FROM fund_entries e WHERE e.fund_id = c.id AND e.kind = ?) AS archived_at"
+        " FROM categories c WHERE c.type = ? AND c.archived = 1 ORDER BY archived_at DESC, c.id DESC",
+        (ARCHIVE, FUND)).fetchall()
+    return [ArchivedFund(r["id"], r["name"], r["fund_target_cents"], r["fund_monthly_cents"],
+                         walked[r["id"]].balance_cents,
+                         datetime.fromisoformat(r["archived_at"]) if r["archived_at"] else None,
+                         r["id"] not in in_use)
             for r in rows]
 
 
@@ -237,6 +270,63 @@ def change_settings(conn: sqlite3.Connection, fund_id: int, name: str, target: s
     back = _returned_by_target(before, target_cents)
     if back:
         message += f" {money.unsigned(back)} went back to Available."
+    return message
+
+
+def archive(conn: sqlite3.Connection, fund_id: int, now: datetime) -> str:
+    """Archive a Fund (from its Settings): its whole balance goes back to
+    Available with a Fund withdrawal, and from `now` on the Fund stays at $0 —
+    anything still categorized into it later goes in or out of Available. It
+    leaves the picker and the Funds list for the Archived section. Returns the
+    toast's message. Raises NotFound for a Fund that is archived or missing."""
+    with db.transaction(conn):
+        done = fund(conn, fund_id)
+        # The withdrawal is the balance at this moment in the history; transactions
+        # dated later today (or after) come after the archive and pass through.
+        held = _walk(conn, until=_iso(now))[fund_id].balance_cents
+        if held > 0:
+            _record(conn, fund_id, WITHDRAWAL, held, now)
+        _record(conn, fund_id, ARCHIVE, 0, now)
+        conn.execute("UPDATE categories SET archived = 1, archived_from = ? WHERE id = ?",
+                     (f"{now:%Y-%m}", fund_id))
+    return f"Archived {done.name}. {money.unsigned(done.balance_cents)} went back to Available."
+
+
+def restore(conn: sqlite3.Connection, fund_id: int, now: datetime) -> str:
+    """Bring an archived Fund back at $0, with its target and Monthly fund
+    contribution as they were. Returns the toast's message. Raises NotFound
+    for anything that is not an archived Fund."""
+    with db.transaction(conn):
+        found = conn.execute("SELECT name FROM categories WHERE id = ? AND type = ? AND archived = 1",
+                             (fund_id, FUND)).fetchone()
+        if found is None:
+            raise NotFound(fund_id)
+        _record(conn, fund_id, RESTORE, 0, now)
+        conn.execute("UPDATE categories SET archived = 0, archived_from = NULL WHERE id = ?", (fund_id,))
+    return f"Restored {found['name']} at $0.00. Contribute to put money back in."
+
+
+def delete(conn: sqlite3.Connection, fund_id: int) -> str:
+    """Delete a Fund (archived or not) that no transaction, saved categorization
+    or recent change uses: its whole history goes, so any balance goes back to
+    Available. Returns the toast's message. Raises FundError when something
+    uses it (archive it instead), NotFound for anything that is not a Fund."""
+    with db.transaction(conn):
+        found = conn.execute("SELECT name FROM categories WHERE id = ? AND type = ?", (fund_id, FUND)).fetchone()
+        if found is None:
+            raise NotFound(fund_id)
+        name = found["name"]
+        if conn.execute("SELECT 1 FROM transactions WHERE category_id = ?", (fund_id,)).fetchone():
+            raise FundError(f"{name} has transactions. Archive it instead.")
+        if conn.execute("SELECT 1 FROM saved_categorizations WHERE category_id = ?", (fund_id,)).fetchone():
+            raise FundError(f"A saved categorization uses {name}. Archive it instead.")
+        if fund_id in categorization.categories_in_use(conn):
+            raise FundError(f"Recent changes refers to {name}. Archive it instead.")
+        held = _walk(conn)[fund_id].balance_cents
+        conn.execute("DELETE FROM categories WHERE id = ?", (fund_id,))  # its ledger goes with it
+    message = f"Deleted {name}."
+    if held:
+        message += f" {money.unsigned(held)} went back to Available."
     return message
 
 
@@ -466,8 +556,9 @@ def _monthly_due(conn: sqlite3.Connection, month_start: str) -> dict[int, int]:
 #             in `_State.below_zero_cents` / `overflows`, against Available
 #             (#27). `moves` replays it with proposed categories (`preview`). #29/#30 make it
 #             add only up to the target in effect (the excess stays in
-#             Available) unless a "raise the target" answer was recorded; #35
-#             adds an archive event after which every step passes through ($0).
+#             Available) unless a "raise the target" answer was recorded.
+#             An "archive" entry sets `_State.archived`: the Fund is $0 and
+#             transactions pass through to Available until a "restore" (#35).
 #
 # The commands check their rules against the walk's result *before* recording
 # an entry, so entries the owner makes never need clamping; only events the
@@ -495,6 +586,8 @@ class _State:
     past_target_cents: int = 0
     # {transaction row id: cents of it that came out of Available} for each transaction that overspent the Fund.
     overflows: dict[int, int] = field(default_factory=dict)
+    # Archived at this point: the Fund stays at $0 and transactions pass through to Available (#35).
+    archived: bool = False
 
 
 def _history(conn: sqlite3.Connection, until: str | None = None,
@@ -555,7 +648,10 @@ def _take_out(state: _State, event: _Event) -> None:
 def _transaction(state: _State, event: _Event) -> None:
     """A charge lowers the Fund, a refund raises it. The Fund never goes below
     $0: the part of a charge it can't cover comes out of Available (#27).
-    (#29/#30: the target.)"""
+    (#29/#30: the target.) In an archived Fund it passes straight through to
+    Available: the Fund stays at $0 (#35)."""
+    if state.archived:
+        return
     state.balance_cents += event.cents
     if state.balance_cents < 0:
         overflow = -state.balance_cents
@@ -564,8 +660,21 @@ def _transaction(state: _State, event: _Event) -> None:
         state.overflows[event.seq] = overflow
 
 
+def _archive(state: _State, event: _Event) -> None:
+    """Archived: the Fund is at $0 from here on (its balance was withdrawn just
+    before; anything that changed since in its history went to Available)."""
+    state.archived = True
+    state.balance_cents = 0
+
+
+def _restore(state: _State, event: _Event) -> None:
+    """Restored: the Fund counts again, from $0."""
+    state.archived = False
+    state.balance_cents = 0
+
+
 _STEPS = {TARGET: _set_target, CONTRIBUTION: _put_in, MONTHLY: _put_in, WITHDRAWAL: _take_out,
-          TRANSACTION: _transaction}
+          TRANSACTION: _transaction, ARCHIVE: _archive, RESTORE: _restore}
 
 
 # ---- helpers ---------------------------------------------------------------------
@@ -573,7 +682,12 @@ _STEPS = {TARGET: _set_target, CONTRIBUTION: _put_in, MONTHLY: _put_in, WITHDRAW
 def _record(conn: sqlite3.Connection, fund_id: int, kind: str, cents: int, now: datetime) -> int:
     """Add an entry to the fund ledger. Returns its id."""
     return conn.execute("INSERT INTO fund_entries (fund_id, kind, amount_cents, at) VALUES (?, ?, ?, ?)",
-                        (fund_id, kind, cents, now.isoformat(timespec="microseconds"))).lastrowid
+                        (fund_id, kind, cents, _iso(now))).lastrowid
+
+
+def _iso(now: datetime) -> str:
+    """A moment as the fund ledger stores it."""
+    return now.isoformat(timespec="microseconds")
 
 
 def _set_fund_target(conn: sqlite3.Connection, fund_id: int, target_cents: int, now: datetime) -> int:
