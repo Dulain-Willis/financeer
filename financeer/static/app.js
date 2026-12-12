@@ -138,11 +138,20 @@ async function chooseCategory(transactionUrl, listQuery, fields) {
     if (!scope) return "";  // cancelled
   }
   var action = fields.category_id ? "/category?" : "/new-category?";
-  var response = await fetch(transactionUrl + action + listQuery, {
-    method: "POST",
-    headers: { "HX-Request": "true" },
-    body: new URLSearchParams(Object.assign({ scope: scope }, fields)),
-  });
+  var post = function (answer) {
+    return fetch(transactionUrl + action + listQuery, {
+      method: "POST",
+      headers: { "HX-Request": "true" },
+      body: new URLSearchParams(Object.assign({ scope: scope }, answer ? { past_target: answer } : {}, fields)),
+    });
+  };
+  var response = await post("");
+  if (response.ok && response.headers.get("X-Question") === "past-target") {
+    closePopover();
+    var answer = await askQuestion(await response.text());
+    if (!answer) return "";  // cancelled: nothing changed
+    response = await post(answer);
+  }
   if (!response.ok) {
     var why = (await response.text()) || "Something went wrong.";
     if (!popover) showToast({ message: why });
@@ -181,6 +190,39 @@ function askScope(html) {
     modal.show();
   });
 }
+
+// Shows a question the server asked before a change (the over-target question,
+// HTML with data-answer buttons) in #question-modal. Resolves to the clicked
+// button's data-answer, or null when cancelled.
+function askQuestion(html) {
+  var modalElement = document.getElementById("question-modal");
+  var modal = bootstrap.Modal.getOrCreateInstance(modalElement);
+  var content = modalElement.querySelector(".modal-content");
+  content.innerHTML = html;
+  return new Promise(function (resolve) {
+    var answer = null;
+    content.querySelectorAll("[data-answer]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        answer = button.dataset.answer;
+        modal.hide();
+      });
+    });
+    modalElement.addEventListener("hidden.bs.modal", function () { resolve(answer); }, { once: true });
+    modal.show();
+  });
+}
+
+// htmx posts (the "Use <suggestion>" button) can be asked a question too: ask
+// it, then post again with the answer.
+document.addEventListener("htmx:beforeSwap", async function (event) {
+  var xhr = event.detail.xhr;
+  if (xhr.getResponseHeader("X-Question") !== "past-target") return;
+  event.detail.shouldSwap = false;
+  var config = event.detail.requestConfig;
+  var answer = await askQuestion(xhr.responseText);
+  if (answer) htmx.ajax(config.verb.toUpperCase(), config.path,
+                        { target: event.detail.target, values: { past_target: answer } });
+});
 
 // ---- the category dropdown ------------------------------------------------------
 

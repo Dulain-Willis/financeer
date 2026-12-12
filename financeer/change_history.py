@@ -20,7 +20,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 
-from financeer import categorization, db, transactions
+from financeer import categorization, db, funds, transactions
 from financeer.categorization import ALL, BulkChange, NotFound, PriorState
 
 BULK, SINGLE = "bulk", "single"
@@ -53,34 +53,62 @@ class Made:
 # --- making a change -----------------------------------------------------------
 
 def choose_category(conn: sqlite3.Connection, plaid_id: str, category_id: int, scope: str,
-                    now: datetime) -> Made:
-    """A category picked in a transaction's dropdown, for just this one or (scope ALL) for all like it."""
+                    now: datetime, past_target: str | None = None) -> Made:
+    """A category picked in a transaction's dropdown, for just this one or (scope ALL) for all like it.
+
+    When the change would take a Fund past its target it raises
+    funds.ChangePastTarget, changing nothing, unless `past_target` (funds.FIT or
+    funds.RAISE) answers that; the answer is recorded with the change."""
     with db.transaction(conn):
+        targets = categorization.matching_targets(conn, plaid_id) if scope == ALL else [plaid_id]
+        effects = _checked_funds(conn, {p: category_id for p in targets}, past_target)
         if scope == ALL:
-            return _record_bulk(conn, plaid_id, categorization.apply_to_matching(conn, plaid_id, category_id), now)
-        prior = _prior_state(conn, plaid_id)
-        categorization.set_category(conn, plaid_id, category_id)
-        return _record_single(conn, prior, now)
+            made = _record_bulk(conn, plaid_id, categorization.apply_to_matching(conn, plaid_id, category_id), now)
+        else:
+            prior = _prior_state(conn, plaid_id)
+            categorization.set_category(conn, plaid_id, category_id)
+            made = _record_single(conn, prior, now)
+        funds.answer_past_target(conn, effects, past_target, now)
+        return made
 
 
 def add_and_choose_category(conn: sqlite3.Connection, plaid_id: str, name: str, type: str, group: str,
-                            new_group_name: str, scope: str, now: datetime) -> Made:
-    """"+ Add category" in a transaction's dropdown: add it and use it."""
+                            new_group_name: str, scope: str, now: datetime, past_target: str | None = None) -> Made:
+    """"+ Add category" in a transaction's dropdown: add it and use it. Asks
+    about Funds it takes past their target as `choose_category` does."""
     with db.transaction(conn):
+        targets = categorization.matching_targets(conn, plaid_id) if scope == ALL else [plaid_id]
+        effects = _checked_funds(conn, {p: None for p in targets}, past_target)  # a new category is never a Fund
         if scope == ALL:
             change = categorization.apply_new_to_matching(conn, plaid_id, name, type, group, new_group_name)
-            return _record_bulk(conn, plaid_id, change, now)
-        prior = _prior_state(conn, plaid_id)
-        categorization.set_new_category(conn, plaid_id, name, type, group, new_group_name)
-        return _record_single(conn, prior, now)
+            made = _record_bulk(conn, plaid_id, change, now)
+        else:
+            prior = _prior_state(conn, plaid_id)
+            categorization.set_new_category(conn, plaid_id, name, type, group, new_group_name)
+            made = _record_single(conn, prior, now)
+        funds.answer_past_target(conn, effects, past_target, now)
+        return made
 
 
-def use_suggestion(conn: sqlite3.Connection, plaid_id: str, now: datetime) -> Made:
-    """The one-click choice of Plaid's suggested category."""
+def use_suggestion(conn: sqlite3.Connection, plaid_id: str, now: datetime, past_target: str | None = None) -> Made:
+    """The one-click choice of Plaid's suggested category. Asks about Funds it
+    takes past their target as `choose_category` does."""
     with db.transaction(conn):
+        effects = _checked_funds(conn, {plaid_id: categorization.suggested_category_id(conn, plaid_id)},
+                                 past_target)
         prior = _prior_state(conn, plaid_id)
         categorization.use_suggestion(conn, plaid_id)
-        return _record_single(conn, prior, now)
+        made = _record_single(conn, prior, now)
+        funds.answer_past_target(conn, effects, past_target, now)
+        return made
+
+
+def _checked_funds(conn: sqlite3.Connection, moves: dict[str, int | None], past_target: str | None) -> list:
+    """Ask the Funds module what moving these transactions ({plaid_id: category id})
+    does to each Fund. Raises funds.ChangePastTarget when it takes one past its
+    target and `past_target` does not answer that yet. Returns the Effects to
+    record the answer for. (#27's overspend popup checks the same preview.)"""
+    return funds.check_past_target(funds.preview(conn, moves), past_target)
 
 
 # --- undo ------------------------------------------------------------------------

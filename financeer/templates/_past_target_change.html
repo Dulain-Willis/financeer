@@ -1,0 +1,32 @@
+{# The over-target question before a category change (in #question-modal on the Transactions page):
+   a refund into a Fund, or a charge moved out of one, would take Funds past their targets.
+   static/app.js posts the change again with the button's data-answer as past_target. #}
+{% set q = question %}
+{% set one = q.effects | length == 1 %}
+{% set e = q.effects[0] %}
+<div data-row="past-target-change">
+  <div class="modal-header"><h5 class="modal-title" id="question-modal-title" data-field="title">
+  {% if one %}That would go past {{ e.name }}&rsquo;s target{% else %}That would go past {{ q.effects | length }} funds&rsquo; targets{% endif %}</h5>
+  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+  <div class="modal-body">
+    {% if one %}
+    <p data-field="detail">{{ e }}</p>
+    {% else %}
+    <ul class="mb-3 ps-3">
+      {% for f in q.effects %}<li data-row="past-target-fund-{{ f.fund_id }}"><span data-field="detail">{{ f }}</span></li>{% endfor %}
+    </ul>
+    {% endif %}
+    <div class="d-grid gap-2">
+      <button type="button" class="btn btn-outline-primary" data-answer="fit" data-field="fit">
+        {%- if one %}Keep {{ e.name }} at {{ e.target_cents | dollars }} (the other {{ e.past_target_cents | dollars }} stays in Available)
+        {%- else %}Keep each at its target (the other {{ q.kept_out_cents | dollars }} stays in Available){% endif -%}
+      </button>
+      <button type="button" class="btn btn-primary" data-answer="raise" data-field="raise">
+        {%- if one %}Raise target to {{ e.raised_target_cents | dollars }}{% else %}Raise the targets{% endif -%}
+      </button>
+    </div>
+  </div>
+  <div class="modal-footer">
+    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+  </div>
+</div>

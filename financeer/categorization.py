@@ -242,6 +242,15 @@ def use_suggestion(conn: sqlite3.Connection, plaid_id: str) -> str:
         return set_category(conn, plaid_id, category_id)
 
 
+def suggested_category_id(conn: sqlite3.Connection, plaid_id: str) -> int | None:
+    """The category `use_suggestion` would set, if it exists already (None: it would be added)."""
+    tx = _transaction(conn, plaid_id)
+    choice = suggestion_choice(conn, tx["suggested_category"], tx["suggested_category_detail"])
+    existing = choice and conn.execute("SELECT id FROM categories WHERE lower(name) = lower(?)",
+                                       (choice.name,)).fetchone()
+    return existing["id"] if existing else None
+
+
 def _transaction(conn: sqlite3.Connection, plaid_id: str) -> sqlite3.Row:
     found = conn.execute(
         "SELECT t.*, d.name AS display_name FROM transactions t"
@@ -536,7 +545,7 @@ def apply_to_matching(conn: sqlite3.Connection, plaid_id: str, category_id: int)
     category = _category(conn, category_id)
     tx = _transaction(conn, plaid_id)
     key = tx["matching_key"]
-    targets = [tx] + [r for r in _others_with_key(conn, tx) if not r["category_set_individually"]]
+    targets = _matching_targets(conn, tx)
     existing = conn.execute("SELECT id, category_id FROM saved_categorizations WHERE matching_key = ?",
                             (key,)).fetchone()
     with db.transaction(conn):
@@ -557,6 +566,16 @@ def apply_to_matching(conn: sqlite3.Connection, plaid_id: str, category_id: int)
         changed=[PriorState(t["plaid_id"], t["category_id"], bool(t["category_set_individually"]))
                  for t in targets],
     )
+
+
+def matching_targets(conn: sqlite3.Connection, plaid_id: str) -> list[str]:
+    """The plaid_ids "Also apply" would set: this transaction and every other one
+    with its matching key that was not set individually."""
+    return [t["plaid_id"] for t in _matching_targets(conn, _transaction(conn, plaid_id))]
+
+
+def _matching_targets(conn: sqlite3.Connection, tx: sqlite3.Row) -> list[sqlite3.Row]:
+    return [tx] + [r for r in _others_with_key(conn, tx) if not r["category_set_individually"]]
 
 
 def apply_new_to_matching(conn: sqlite3.Connection, plaid_id: str, name: str, type: str,
