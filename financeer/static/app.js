@@ -138,11 +138,21 @@ async function chooseCategory(transactionUrl, listQuery, fields) {
     if (!scope) return "";  // cancelled
   }
   var action = fields.category_id ? "/category?" : "/new-category?";
-  var response = await fetch(transactionUrl + action + listQuery, {
-    method: "POST",
-    headers: { "HX-Request": "true" },
-    body: new URLSearchParams(Object.assign({ scope: scope }, fields)),
-  });
+  var answers = {};
+  var response;
+  for (;;) {
+    response = await fetch(transactionUrl + action + listQuery, {
+      method: "POST",
+      headers: { "HX-Request": "true" },
+      body: new URLSearchParams(Object.assign({ scope: scope }, fields, answers)),
+    });
+    // A Funds popup first (e.g. the overspend popup): nothing has changed yet.
+    if (response.status !== 409 || !response.headers.get("Fund-Question")) break;
+    closePopover();
+    var answer = await askFundQuestion(await response.text());
+    if (!answer) return "";  // cancelled: nothing changes
+    Object.assign(answers, answer);
+  }
   if (!response.ok) {
     var why = (await response.text()) || "Something went wrong.";
     if (!popover) showToast({ message: why });
@@ -176,6 +186,28 @@ function askScope(html) {
     body.querySelector(".apply").addEventListener("click", function () {
       answer = body.querySelector("[name=scope]:checked").value;
       modal.hide();
+    });
+    modalElement.addEventListener("hidden.bs.modal", function () { resolve(answer); }, { once: true });
+    modal.show();
+  });
+}
+
+// Shows a Funds popup (HTML from the server: the whole .modal-content) in
+// #fund-question-modal. Each `[data-answer]` button answers it with its
+// name=value. Resolves to {name: value}, or null when cancelled.
+function askFundQuestion(html) {
+  var modalElement = document.getElementById("fund-question-modal");
+  var modal = bootstrap.Modal.getOrCreateInstance(modalElement);
+  var content = modalElement.querySelector(".modal-content");
+  content.innerHTML = html;
+  return new Promise(function (resolve) {
+    var answer = null;
+    content.querySelectorAll("[data-answer]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        answer = {};
+        answer[button.name] = button.value;
+        modal.hide();
+      });
     });
     modalElement.addEventListener("hidden.bs.modal", function () { resolve(answer); }, { once: true });
     modal.show();
