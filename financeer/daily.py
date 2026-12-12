@@ -48,6 +48,7 @@ class DailyJobs:
                 sync.sync(conn, self.plaid, connection.access_token(conn, self.env_token), now)
         with closing(db.connect(self.db_path)) as conn:
             funds.run_monthly(conn, now)
+            funds.watch_available(conn)  # a "Leave it" lasts only until Available is back at or above $0
         if not backup.backed_up_on(self.backups_dir, today):
             backup.back_up(self.db_path, self.backups_dir, today)
 

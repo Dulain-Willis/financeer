@@ -566,6 +566,46 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         return templates.TemplateResponse(request, "_notices.html", {}, status_code=status, headers={
             "HX-Trigger": json.dumps({"showToast": {"message": message}})})
 
+    # "Cover from a fund" (the "Available is negative" banner and the Budget page's Available
+    # card): its dialog, loaded into #notice-dialog, the hint under its amounts, and its form.
+    def typed_amounts(form) -> dict[int, str]:
+        """The cover form's amounts: {fund id: as typed} from fields named fund-<id>."""
+        return {int(name.removeprefix("fund-")): str(value) for name, value in form.multi_items()
+                if name.startswith("fund-") and name.removeprefix("fund-").isdigit()}
+
+    def cover_dialog(request: Request, conn, typed: dict[int, str] | None = None, error: str | None = None,
+                     status_code: int = 200) -> Response:
+        typed = typed or {}
+        return templates.TemplateResponse(request, "_cover_dialog.html", {
+            "cover": funds.cover_choices(conn), "typed": typed, "error": error,
+            "after_cents": funds.cover_preview(conn, typed)}, status_code=status_code)
+
+    @app.get("/notices/cover", response_class=HTMLResponse)
+    def cover_from_a_fund_dialog(request: Request):
+        with closing(db.connect(db_path)) as conn:
+            return cover_dialog(request, conn)
+
+    @app.post("/notices/cover/hint", response_class=HTMLResponse)
+    async def cover_from_a_fund_hint(request: Request):
+        typed = typed_amounts(await request.form())
+        with closing(db.connect(db_path)) as conn:
+            return templates.TemplateResponse(request, "_cover_after.html",
+                                              {"after_cents": funds.cover_preview(conn, typed)})
+
+    @app.post("/notices/cover")
+    async def cover_from_a_fund(request: Request):
+        """Money changed everywhere on the page, so HTMX reloads it; the toast shows after the reload."""
+        typed = typed_amounts(await request.form())
+        with closing(db.connect(db_path)) as conn:
+            try:
+                message = funds.cover(conn, typed, clock())
+            except funds.FundError as error:
+                return cover_dialog(request, conn, typed, str(error), status_code=422)
+        if not is_htmx(request):
+            return RedirectResponse("/", status_code=303)
+        return Response(headers={"HX-Refresh": "true",
+                                 "HX-Trigger": json.dumps({"toastAfterReload": {"message": message}})})
+
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request, synced: int | None = None):
         with closing(db.connect(db_path)) as conn:

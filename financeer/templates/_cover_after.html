@@ -1,0 +1,3 @@
+{# Under the cover dialog's amounts: Available once they are withdrawn. #}
+<div id="cover-after" class="small mt-2" data-row="cover-after"><span data-field="after">Available after:
+  <b class="{% if after_cents < 0 %}text-danger{% endif %}">{{ after_cents | dollars }}</b></span></div>

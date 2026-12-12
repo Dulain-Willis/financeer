@@ -432,3 +432,30 @@ document.body.addEventListener("fundSaved", function () {
     if (first) first.select();
   });
 })();
+
+// ---- Banner dialogs (NoticeAnswer.dialog_url, like "Cover from a fund") ------------------
+// A banner button (or the Budget page's "Cover from a fund" link) loads the dialog's content
+// into #notice-dialog, then it opens. Its form changes money, so the server answers
+// HX-Refresh with a `toastAfterReload` event: the toast is kept for after the reload.
+(function () {
+  var dialog = document.getElementById("notice-dialog");
+  if (!dialog) return;
+  var modal = bootstrap.Modal.getOrCreateInstance(dialog);
+  document.addEventListener("htmx:afterSwap", function (event) {
+    if (event.detail.target.closest("#notice-dialog") && event.detail.requestConfig.verb === "get") modal.show();
+  });
+  dialog.addEventListener("shown.bs.modal", function () {
+    var first = dialog.querySelector("input:not([type=hidden])");
+    if (first) first.focus();
+  });
+})();
+document.body.addEventListener("toastAfterReload", function (event) {
+  // Only the message: htmx adds `elt` to the detail, which can't be stored.
+  sessionStorage.setItem("toastAfterReload", JSON.stringify({ message: event.detail.message }));
+});
+(function () {
+  var saved = sessionStorage.getItem("toastAfterReload");
+  if (!saved) return;
+  sessionStorage.removeItem("toastAfterReload");
+  showToast(JSON.parse(saved));
+})();

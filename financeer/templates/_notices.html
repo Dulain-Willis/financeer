@@ -1,5 +1,6 @@
 {# The Funds notices as banners, in the Reconnect banner's place and style (funds.Notice).
-   Each button posts its answer; the banners come back as they are now. #}
+   Each button posts its answer; the banners come back as they are now. A button with a
+   dialog_url opens that dialog in #notice-dialog (base.html) instead. #}
 {% for notice in open_notices() %}
 <form method="post" action="/notices" hx-post="/notices" hx-target="#notices" hx-swap="innerHTML"
       data-row="notice-{{ notice.id }}" role="alert"
@@ -9,8 +10,13 @@
   <input type="hidden" name="kind" value="{{ notice.kind }}" data-field="kind">
   <input type="hidden" name="key" value="{{ notice.key }}" data-field="key">
   {% for answer in notice.answers %}
+  {% if answer.dialog_url %}
+  <button type="button" hx-get="{{ answer.dialog_url }}" hx-target="#notice-dialog .modal-content" hx-swap="innerHTML"
+          class="btn btn-sm {{ answer.style }} text-nowrap" data-field="{{ answer.value }}">{{ answer.label }}</button>
+  {% else %}
   <button type="submit" name="answer" value="{{ answer.value }}" class="btn btn-sm {{ answer.style }} text-nowrap"
           data-field="{{ answer.value }}">{{ answer.label }}</button>
+  {% endif %}
   {% endfor %}
 </form>
 {% endfor %}

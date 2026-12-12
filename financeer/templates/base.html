@@ -44,6 +44,11 @@
   <div id="notices" hx-get="/notices" hx-trigger="showToast from:body" hx-swap="innerHTML">
     {% include "_notices.html" %}
   </div>
+  {# A banner's dialog (NoticeAnswer.dialog_url, like "Cover from a fund"): its content is loaded
+     into .modal-content, then it opens (app.js). Outside #notices, which reloads after each toast. #}
+  <div class="modal fade" id="notice-dialog" tabindex="-1" aria-labelledby="notice-dialog-title">
+    <div class="modal-dialog"><div class="modal-content"></div></div>
+  </div>
 
   <main class="container-fluid px-4 py-4">
     {% block content %}{% endblock %}
