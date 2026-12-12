@@ -185,7 +185,7 @@ class FundMonth:
     """One Fund's activity in one month."""
     id: int
     name: str
-    archived: bool
+    archived: bool  # archived as of the month's end
     target_cents: int  # the Fund target in effect at the end of the month
     start_cents: int  # the balance when the month began
     added_cents: int  # contributions and monthly contributions minus withdrawals (negative: more withdrawn)
@@ -205,8 +205,10 @@ class FundMonth:
 
 def month_activity(conn: sqlite3.Connection, month: str) -> list[FundMonth]:
     """Each Fund's activity in `month` ("YYYY-MM"), in creation order: every
-    Fund that existed by the month's end and is not archived, plus an archived
-    one that had activity that month."""
+    Fund that existed by the month's end and was not archived at its end, plus
+    one archived by then that had activity that month (#35). A transaction in a
+    Fund while it was archived went to or came from Available, so it is not
+    activity of the Fund."""
     first = date.fromisoformat(month + "-01")
     next_first = (first + timedelta(days=32)).replace(day=1)
     until = (next_first - timedelta(days=1)).isoformat() + _END_OF_DAY  # the month's last moment
@@ -219,6 +221,8 @@ def month_activity(conn: sqlite3.Connection, month: str) -> list[FundMonth]:
         if event.at < first.isoformat():
             fund["start"] = step.balance_after_cents
             continue
+        if event.kind == TRANSACTION and step.archived:
+            continue  # passed straight through to Available (#35)
         fund["active"] = fund["active"] or event.kind != TARGET
         if event.kind in (CONTRIBUTION, MONTHLY):
             fund["added"] += event.cents
@@ -228,12 +232,12 @@ def month_activity(conn: sqlite3.Connection, month: str) -> list[FundMonth]:
             fund["spent"] -= event.cents
         fund["over"] += step.below_zero_cents
     shown = []
-    for r in conn.execute("SELECT id, name, archived FROM categories WHERE type = ? ORDER BY id", (FUND,)):
+    for r in conn.execute("SELECT id, name FROM categories WHERE type = ? ORDER BY id", (FUND,)):
         fund = seen.get(r["id"])
-        if fund is None or (r["archived"] and not fund["active"]):
+        state = end[r["id"]]  # archived or not as of the month's end
+        if fund is None or (state.archived and not fund["active"]):
             continue
-        state = end[r["id"]]
-        shown.append(FundMonth(r["id"], r["name"], bool(r["archived"]), state.target_cents, fund["start"],
+        shown.append(FundMonth(r["id"], r["name"], state.archived, state.target_cents, fund["start"],
                                fund["added"], fund["spent"], state.balance_cents, fund["over"]))
     return shown
 
