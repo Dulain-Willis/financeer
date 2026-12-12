@@ -1,4 +1,5 @@
 {# The Contribute or Withdraw dialog's content (loaded into #fund-dialog). A refused amount swaps it in again, showing why. #}
+{% if dialog.question %}{% include "_fund_past_target.html" %}{% else %}
 {% set f = dialog.fund %}
 {% set contributing = dialog.kind == "contribute" %}
 <form id="fund-move-form" data-row="fund-dialog" method="post" action="/funds/{{ f.id }}/{{ dialog.kind }}"
@@ -24,3 +25,4 @@
     <button type="submit" class="btn btn-primary">{{ "Contribute" if contributing else "Withdraw" }}</button>
   </div>
 </form>
+{% endif %}

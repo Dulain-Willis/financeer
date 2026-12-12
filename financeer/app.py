@@ -398,16 +398,19 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         A refused change answers 422 with its dialog's form showing why (the whole
         page with that dialog open, for a plain form post).
 
-        `dialog` is {"kind": "new" | "contribute" | "withdraw", "error", "typed", "fund"}."""
+        A contribution past its Fund target answers the over-target question the same way, with 200.
+
+        `dialog` is {"kind": "new" | "contribute" | "withdraw", "error", "typed", "fund", "question"}."""
         dialog = dialog or {}
         context = {"section": "funds", "funds": funds.funds(conn), "balances": funds.balances(conn),
                    "dialog": dialog, "error": dialog.get("error") if dialog.get("kind") == "new" else None,
                    "typed": dialog.get("typed", {})}
-        if dialog.get("error"):
+        if dialog.get("error") or dialog.get("question"):
+            status = 422 if dialog.get("error") else 200
             if not is_htmx(request):
-                return templates.TemplateResponse(request, "funds.html", context, status_code=422)
+                return templates.TemplateResponse(request, "funds.html", context, status_code=status)
             fragment = "_new_fund_form.html" if dialog["kind"] == "new" else "_fund_move_form.html"
-            return templates.TemplateResponse(request, fragment, context, status_code=422)
+            return templates.TemplateResponse(request, fragment, context, status_code=status)
         if toast:
             # A dialog's form posted: the new list goes in its place on the page.
             return templates.TemplateResponse(request, "_funds_list.html", context, headers={
@@ -446,12 +449,19 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                 "dialog": {"kind": kind, "fund": funds.fund(conn, fund_id)}, "balances": funds.balances(conn)})
 
     @app.post("/funds/{fund_id}/{kind}")
-    def fund_move(request: Request, fund_id: int, kind: str, amount: str = Form("")):
+    def fund_move(request: Request, fund_id: int, kind: str, amount: str = Form(""), past_target: str = Form("")):
+        """`past_target` is the owner's answer to the over-target question (funds.FIT or funds.RAISE)."""
         if kind not in fund_moves:
             raise NotFound(kind)
         with closing(db.connect(db_path)) as conn:
             try:
-                moved = fund_moves[kind](conn, fund_id, amount, clock())
+                if kind == "contribute":
+                    moved = funds.contribute(conn, fund_id, amount, clock(), past_target or None)
+                else:
+                    moved = funds.withdraw(conn, fund_id, amount, clock())
+            except funds.PastTarget as question:
+                return funds_page(request, conn, {"kind": kind, "question": question, "typed": {"amount": amount},
+                                                  "fund": question.fund})
             except funds.FundError as error:
                 return funds_page(request, conn, {"kind": kind, "error": str(error), "typed": {"amount": amount},
                                                   "fund": funds.fund(conn, fund_id)})
