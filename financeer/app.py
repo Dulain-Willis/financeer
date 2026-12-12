@@ -228,40 +228,58 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             return Response(status_code=204)
         return templates.TemplateResponse(request, "_scope_step.html", {"step": step})
 
+    def past_target_question(request: Request, question: funds.ChangePastTarget) -> Response:
+        """A category change would take Funds past their targets: 409 with the
+        over-target question (header Fund-Question: past-target); static/app.js
+        shows it and posts the change again with past_target=fit or raise."""
+        return templates.TemplateResponse(request, "_past_target_change.html", {"question": question},
+                                          status_code=409, headers={"Fund-Question": "past-target"})
+
     @app.post("/transactions/{plaid_id}/category")
     def choose_category(request: Request, plaid_id: str, category_id: int = Form(),
                         scope: str = Form(categorization.ONE), overspend: str = Form(""),
-                        month: str | None = None, needs: bool = False):
+                        past_target: str = Form(""), month: str | None = None, needs: bool = False):
         """Pick a category in a transaction's dropdown, for just this one or for all like it.
         A change that would take a Fund below $0 first answers 409 with the overspend
-        popup (header Fund-Question: overspend); its OK posts again with overspend=ok."""
+        popup (header Fund-Question: overspend); its OK posts again with overspend=ok.
+        One that would take a Fund past its target answers 409 with the over-target
+        question (Fund-Question: past-target); its answer posts again with past_target."""
         with closing(db.connect(db_path)) as conn:
             try:
                 made = change_history.choose_category(conn, plaid_id, category_id, scope, clock(),
-                                                      overspend_ok=overspend == "ok")
+                                                      overspend_ok=overspend == "ok", past_target=past_target)
             except funds.Overspend as question:
                 return templates.TemplateResponse(
                     request, "_fund_overspend.html",
                     {"preview": question.preview, "category_name": categorization.category(conn, category_id).name},
                     status_code=409, headers={"Fund-Question": "overspend"})
+            except funds.ChangePastTarget as question:
+                return past_target_question(request, question)
             return transactions_changed(request, conn, month, needs, change_message(made), made.change_id)
 
     @app.post("/transactions/{plaid_id}/new-category")
     def add_and_choose_category(request: Request, plaid_id: str, name: str = Form(""),
                                 type: str = Form(categorization.SPENDING), group_id: str = Form(""),
                                 new_group_name: str = Form(""), scope: str = Form(categorization.ONE),
-                                month: str | None = None, needs: bool = False):
+                                past_target: str = Form(""), month: str | None = None, needs: bool = False):
         """"+ Add category" in a transaction's dropdown: add it and use it."""
         with closing(db.connect(db_path)) as conn:
-            made = change_history.add_and_choose_category(conn, plaid_id, name, type, group_id, new_group_name,
-                                                          scope, clock())
+            try:
+                made = change_history.add_and_choose_category(conn, plaid_id, name, type, group_id,
+                                                              new_group_name, scope, clock(), past_target)
+            except funds.ChangePastTarget as question:
+                return past_target_question(request, question)
             return transactions_changed(request, conn, month, needs, change_message(made), made.change_id)
 
     @app.post("/transactions/{plaid_id}/suggestion")
-    def choose_suggestion(request: Request, plaid_id: str, month: str | None = None, needs: bool = False):
+    def choose_suggestion(request: Request, plaid_id: str, past_target: str = Form(""),
+                          month: str | None = None, needs: bool = False):
         """The one-click choice of Plaid's suggested category in the expanded row."""
         with closing(db.connect(db_path)) as conn:
-            made = change_history.use_suggestion(conn, plaid_id, clock())
+            try:
+                made = change_history.use_suggestion(conn, plaid_id, clock(), past_target)
+            except funds.ChangePastTarget as question:
+                return past_target_question(request, question)
             return transactions_changed(request, conn, month, needs, change_message(made), made.change_id)
 
     @app.post("/changes/{change_id}/undo")

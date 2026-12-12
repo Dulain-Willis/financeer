@@ -214,6 +214,18 @@ function askFundQuestion(html) {
   });
 }
 
+// htmx posts (the "Use <suggestion>" button) can get a Funds popup too: ask
+// it, then post again with the answer.
+document.addEventListener("htmx:beforeSwap", async function (event) {
+  var xhr = event.detail.xhr;
+  if (xhr.status !== 409 || !xhr.getResponseHeader("Fund-Question")) return;
+  event.detail.shouldSwap = false;
+  event.detail.isError = false;
+  var config = event.detail.requestConfig;
+  var answer = await askFundQuestion(xhr.responseText);
+  if (answer) htmx.ajax(config.verb.toUpperCase(), config.path, { target: event.detail.target, values: answer });
+});
+
 // ---- the category dropdown ------------------------------------------------------
 
 var popover = null;
