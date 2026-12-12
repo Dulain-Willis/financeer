@@ -1,0 +1,28 @@
+{# The overspend popup (the content of base.html's #dialog, shown by static/app.js): a category change
+   would take a Fund below $0. OK posts the change again with overspend=ok; Cancel changes nothing. #}
+{% from "_dialog.html" import header, footer %}
+{% set over = preview.overspent %}
+{% set title -%}
+  {%- if over | length == 1 %}{{ over[0].name }} only has {{ over[0].balance_before_cents | dollars }}
+  {%- else %}These funds can’t cover all of it{% endif -%}
+{%- endset %}
+<div data-row="overspend">
+  {{ header(title) }}
+  <div class="modal-body">
+    {% for e in over %}
+    {% set spent = -e.moved_cents %}
+    <p data-field="detail">
+      {%- if spent > 0 %}{% if e.transactions > 1 %}These {{ e.transactions }} charges come to <b>{{ spent | dollars }}</b>.
+      {%- else %}This charge is <b>{{ spent | dollars }}</b>.{% endif %} {% endif -%}
+      <b>{{ [spent - e.below_zero_cents, 0] | max | dollars }}</b> comes out of {{ e.name }}
+      {%- if e.balance_after_cents == 0 %}, which drops to $0,{% endif %} and the other
+      <b>{{ e.below_zero_cents | dollars }}</b> comes out of Available.</p>
+    {% endfor %}
+    {% if preview.available_before_cents is not none %}
+    <p class="small text-muted mb-0" data-field="available">Available goes from
+      {{ preview.available_before_cents | dollars }} to {{ preview.available_after_cents | dollars }}.</p>
+    {% endif %}
+  </div>
+  {% call footer() %}<button type="button" class="btn btn-primary" data-answer name="overspend" value="ok"
+          data-field="ok">OK, categorize as {{ category_name }}</button>{% endcall %}
+</div>

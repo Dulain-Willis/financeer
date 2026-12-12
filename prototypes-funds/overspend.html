@@ -1,0 +1,48 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Overspending a fund - financeer prototype</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<link href="assets/app.css" rel="stylesheet"></head><body>
+<div id="top"></div>
+<main class="container-fluid px-4 py-4">
+  <h1 class="h4">Overspending a fund</h1>
+  <p class="text-muted">Car has <b>$500.00</b>. You categorize an <b>$800.00</b> Firestone charge as Car. The math is settled: Car drops to $0 and the other $300 comes out of Available. Press <b>Categorize as Car</b>.</p>
+  <div id="opts" class="d-grid gap-4"></div>
+</main>
+<div class="modal fade" id="m" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title">Car only has $500.00</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body"><p>This charge is <b>$800.00</b>. <b>$500.00</b> comes out of Car, which drops to $0, and the other <b>$300.00</b> comes out of Available.</p>
+    <p class="small text-muted mb-0">Available goes from $3,950.00 to $3,650.00.</p></div>
+  <div class="modal-footer"><button class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" data-bs-dismiss="modal" onclick="apply(0)">OK, categorize as Car</button></div>
+</div></div></div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="assets/proto.js"></script>
+<script>
+document.getElementById('top').innerHTML = P.protoBar('4. Overspending a fund') + P.navbar('transactions');
+var opts = [
+  ['Approved: a popup before it happens', 'You confirm before it goes through. When a saved categorization, a bank change or an Undo overspends a fund with nobody there, it shows as a banner instead (see the notices mockup).'],
+];
+function row(i, done) {
+  var cat = done ? '<button class="btn btn-sm cat-btn border">Car</button>' : '<button class="btn btn-sm cat-btn needs border">Needs a category</button>';
+  var extra = '';
+  return '<table class="table mb-0 align-middle"><thead><tr><th>Date</th><th>Description</th><th class="text-end">Amount</th><th>Category</th><th></th></tr></thead><tbody>' +
+    '<tr><td>Nov 18</td><td>Firestone Auto Care</td><td class="text-end amount">−$800.00</td><td>' + cat + extra + '</td>' +
+    '<td class="text-end">' + (done ? '<span class="text-muted small">Done</span>' : '<button class="btn btn-sm btn-primary" onclick="go(' + i + ')">Categorize as Car</button>') + '</td></tr></tbody></table>';
+}
+var state = [false];
+function render() {
+  document.getElementById('opts').innerHTML = opts.map(function (o, i) {
+    return '<div class="option-frame"><div class="option-head">' + o[0] + '<div class="small fw-normal text-muted">' + o[1] + '</div></div><div class="p-3">' + row(i, state[i]) +
+      (state[i] ? '<button class="btn btn-link btn-sm px-0 mt-2" onclick="state[' + i + ']=false;render()">Reset</button>' : '') + '</div></div>';
+  }).join('');
+}
+function go(i) {
+  if (i === 0) { new bootstrap.Modal(document.getElementById('m')).show(); return; }
+  apply(i);
+}
+function apply(i) {
+  state[i] = true; render();
+  P.toast('Categorized as Car.', true);
+}
+render();
+</script>
+</body></html>

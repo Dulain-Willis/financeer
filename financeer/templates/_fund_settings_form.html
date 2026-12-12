@@ -1,0 +1,47 @@
+{# A Fund's Settings dialog (loaded into base.html's #dialog). A refused change swaps it in again, showing why. #}
+{% from "_dialog.html" import header, footer %}
+{% set f = dialog.fund %}
+<form id="fund-settings-form" data-row="fund-settings" method="post" action="/funds/{{ f.id }}/settings"
+      hx-post="/funds/{{ f.id }}/settings" hx-target="this" hx-swap="outerHTML">
+  {{ header(f.name ~ " settings") }}
+  <div class="modal-body">
+    <div class="mb-3">
+      <label class="form-label" for="fund-settings-name">Name</label>
+      <input id="fund-settings-name" name="name" class="form-control" autocomplete="off"
+             value="{{ dialog.typed.name if dialog.typed else f.name }}">
+    </div>
+    <div class="mb-3">
+      <label class="form-label" for="fund-settings-target">Target</label>
+      <div class="input-group"><span class="input-group-text">$</span>
+        <input id="fund-settings-target" name="target" class="form-control" inputmode="decimal" autocomplete="off"
+               value="{{ dialog.typed.target if dialog.typed else f.target_cents | input_dollars }}"
+               hx-post="/funds/{{ f.id }}/settings/hint" hx-trigger="input changed delay:150ms"
+               hx-target="#fund-target-hint" hx-swap="innerHTML"></div>
+      <div id="fund-target-hint" class="form-text" data-field="hint">
+        {%- with back_cents = dialog.back_cents %}{% include "_fund_target_hint.html" %}{% endwith -%}
+      </div>
+    </div>
+    <div class="mb-1">
+      <label class="form-label" for="fund-settings-monthly">Monthly contribution <span class="text-muted">(optional)</span></label>
+      <div class="input-group"><span class="input-group-text">$</span>
+        <input id="fund-settings-monthly" name="monthly" class="form-control" inputmode="decimal" autocomplete="off"
+               placeholder="none" value="{{ dialog.typed.monthly if dialog.typed else f.monthly_cents | input_dollars }}"></div>
+      <div class="form-text">Added on the 1st of each month, never past the target.</div>
+    </div>
+    <div class="text-danger small mt-2" role="alert" data-field="error">{{ dialog.error or '' }}</div>
+    <hr>
+    <div class="d-flex justify-content-between align-items-center gap-3" data-row="fund-archive">
+      <div class="small text-muted" data-field="archive-note">Done with this fund? Its {{ f.balance_cents | dollars }} goes back to Available.</div>
+      <div class="d-flex gap-2 flex-shrink-0">
+        {% if f.deletable %}
+        <button type="button" class="btn btn-sm btn-outline-danger" data-action="delete" data-arm="Really delete?"
+                title="No transactions use this fund" hx-post="/funds/{{ f.id }}/delete" hx-trigger="confirmed"
+                hx-target="#funds-list">Delete</button>
+        {% endif %}
+        <button type="button" class="btn btn-sm btn-outline-danger" data-action="archive"
+                hx-post="/funds/{{ f.id }}/archive" hx-target="#funds-list">Archive</button>
+      </div>
+    </div>
+  </div>
+  {% call footer() %}<button type="submit" class="btn btn-primary">Save</button>{% endcall %}
+</form>

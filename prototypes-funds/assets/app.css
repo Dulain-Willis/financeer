@@ -1,0 +1,73 @@
+/* financeer's own styles, on top of Bootstrap 5. Kept small on purpose. */
+body { background: #f5f6f8; }
+
+/* Transactions list (from prototypes/assets/app.css) */
+.tx-pending td { opacity: .5; background: #f1f1f1; }
+.amount { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.table td.amount-in { color: #157347; font-weight: 600; }  /* beats Bootstrap's table cell colour */
+.table td { vertical-align: middle; }
+.detail td { background: #fafafa; font-size: .85rem; }
+.detail code { background: #eef; padding: 1px 5px; border-radius: 3px; color: #223; }
+.toggle .bi { display: inline-block; }
+.toggle:not(.collapsed) .bi { transform: rotate(90deg); }
+
+/* Notes and the category dropdown on a transaction row */
+.note-input { min-width: 150px; border-color: transparent; background: transparent; }
+.note-input:hover, .note-input:focus { border-color: #ced4da; background: #fff; }
+.tx-pending .note-input, .tx-pending .cat-btn { opacity: 1; }
+.cat-btn { min-width: 170px; text-align: left; background-color: #fff; cursor: pointer; }
+.cat-btn.needs { border-color: #ffc107; background-color: #fff8e1; }
+.cat-pop { position: absolute; z-index: 1080; width: 270px; background: #fff; border: 1px solid #bbb; border-radius: 8px;
+           box-shadow: 0 8px 24px rgba(0,0,0,.2); padding: 8px; }
+.cat-pop .list { max-height: 260px; overflow: auto; }
+.cat-pop .item { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 4px 8px;
+                 border-radius: 4px; font-size: .9rem; }
+.cat-pop .item:hover, .cat-pop .item.first { background: #e7f1ff; }
+.cat-pop .lbl { font-size: .7rem; text-transform: uppercase; color: #777; margin: 6px 8px 2px; }
+
+/* Toast after a change */
+.toast-lite { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 2000; background: #212529;
+              color: #fff; border-radius: 10px; padding: 12px 16px; display: flex; gap: 16px; align-items: center;
+              box-shadow: 0 8px 28px rgba(0,0,0,.35); max-width: 90vw; }
+.toast-lite button { font-weight: 700; }
+.toast-lite { transition: opacity .5s; }
+.toast-lite.fade-out { opacity: 0; }
+
+/* Editable table cells that look like text until hovered or focused */
+.plain-input { border: 1px solid transparent; background: transparent; }
+.plain-input:hover { border-color: #ced4da; background: #fff; }
+.plain-input:focus { border-color: #86b7fe; background: #fff; }
+.nav-tabs .nav-link:not(.active){color:#212529}  /* inactive tabs: black text (spec) */
+/* Saved categorizations (from prototypes/assets/app.css) */
+.saved-note{font-size:.75rem;color:#6c757d;font-weight:400}
+.scope-step .preview{max-height:200px;overflow:auto}
+.scope-step .preview.dim{opacity:.55}
+/* Budget page (from prototypes/assets/app.css) */
+.bar-over { background: #dc3545 !important; }
+.bar-warn { background: #fd7e14 !important; }
+.progress { height: 14px; }
+.progress.lg { height: 22px; }
+.over-text { color: #dc3545; font-weight: 600; }
+.group-row td { background: #eef1f5; font-weight: 600; }
+.money-card .num { font-size: 1.6rem; font-weight: 700; }
+.money-card .num.amount-in { color: #157347; }
+
+/* ---- Funds prototype additions ---- */
+.proto-bar { background:#fff3cd; border-bottom:1px solid #e6d28a; font-size:.85rem; }
+.proto-bar a { color:#664d03; }
+.proto-label { font-size:.7rem; text-transform:uppercase; letter-spacing:.05em; color:#6c757d; font-weight:700; }
+.option-frame { border:2px dashed #adb5bd; border-radius:10px; background:#fff; overflow:hidden; }
+.option-head { background:#e9ecef; padding:8px 14px; font-weight:600; }
+.nav-money { color:#adb5bd; font-size:.85rem; line-height:1.1; }
+.nav-money b { color:#fff; font-size:1rem; font-variant-numeric:tabular-nums; }
+.nav-money .neg { color:#ff6b6b; }
+.money-strip { background:#fff; border-bottom:1px solid #dee2e6; }
+.money-strip .big { font-size:1.25rem; font-weight:700; font-variant-numeric:tabular-nums; }
+.neg-num { color:#dc3545 !important; }
+.fund-card .bal { font-size:1.5rem; font-weight:700; font-variant-numeric:tabular-nums; }
+.progress.fund { height:10px; }
+.bar-fund { background:#0d6efd; }
+.bar-full { background:#198754; }
+.hist li { font-size:.9rem; }
+.attn-pill { background:#ffc107; color:#000; border-radius:999px; padding:2px 10px; font-size:.8rem; font-weight:700; }
+.split-row input { max-width:130px; }

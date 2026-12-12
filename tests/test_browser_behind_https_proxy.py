@@ -80,18 +80,17 @@ def https_proxy(live_server, tmp_path):
 
 
 @pytest.fixture
-def https_page(https_proxy):
-    """A Chromium page that reaches PROXY_HOST through the TLS proxy, plus its console messages."""
-    from playwright.sync_api import sync_playwright
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch(args=[f"--host-resolver-rules=MAP {PROXY_HOST} 127.0.0.1"])
-        context = browser.new_context(ignore_https_errors=True, viewport={"width": 1280, "height": 800})
-        page = context.new_page()
-        console = []
-        page.on("console", lambda message: console.append(message.text))
-        yield page, f"https://{PROXY_HOST}:{https_proxy}", console
-        browser.close()
+def https_page(https_proxy, browser):
+    """A Chromium page that reaches PROXY_HOST through the TLS proxy, plus its console messages.
+    Its own Chromium (for the host rule), launched from the session's Playwright: a second
+    sync_playwright() would clash with the one the other browser tests run in."""
+    proxied = browser.browser_type.launch(args=[f"--host-resolver-rules=MAP {PROXY_HOST} 127.0.0.1"])
+    context = proxied.new_context(ignore_https_errors=True, viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    console = []
+    page.on("console", lambda message: console.append(message.text))
+    yield page, f"https://{PROXY_HOST}:{https_proxy}", console
+    proxied.close()
 
 
 def test_category_dropdown_works_on_an_https_page(https_page, fake_plaid):

@@ -1,0 +1,10 @@
+# Funds are part of the real checking balance, and fund balances are always derived
+
+The v1 spec parked funds and said they "would not reconcile against the checking account". We reversed that: the app now reads the checking balance from Plaid (its `available` balance, the free cached one, matching what Truist shows), and Funds are set-aside parts of that one number, with Available = checking balance − every current fund balance. Funds that float free of the bank can drift into totals that no longer match reality with nothing to catch it; tying them to the balance makes the app's split always add up to what is really in the account.
+
+To keep that true, no fund balance is ever stored. Each is worked out from its history (fund contributions, monthly fund contributions, fund withdrawals and the transactions in that Fund, pending ones included), so recategorizing, bank changes, removed pending charges and undo correct it on their own. A Fund never goes below $0 (overspending comes out of Available) and never goes above its Fund target without the owner choosing to.
+
+## Consequences
+
+- Pending transactions count toward fund balances but still stay out of monthly budget totals; otherwise a pending fund charge would lower the checking balance before it lowered the Fund, and Available would swing.
+- Available can be negative (real spending is never blocked by the bank), and the app shows it rather than shrinking funds on its own.

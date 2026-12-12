@@ -1,0 +1,24 @@
+{# A Fund's History dialog (loaded into base.html's #dialog): read-only, newest first. #}
+{% from "_dialog.html" import header, footer %}
+<div data-row="fund-history">
+  {{ header(fund.name ~ " history") }}
+  <div class="modal-body">
+    {% if lines %}
+    <ul class="list-unstyled fund-history mb-0">
+      {% for line in lines %}
+      <li class="d-flex gap-2 py-1 border-bottom" data-row="line-{{ loop.index }}">
+        <span class="text-muted flex-shrink-0 history-date" data-field="date">{% if not line.note %}{{ line.day | short_date }}{% endif %}</span>
+        <span class="flex-grow-1{{ ' small text-muted' if line.note or line.cents is none }}" data-field="what">
+          {%- if line.note %}&#8627; {% endif %}{{ line.what }}</span>
+        {%- if line.pending %}<span class="badge text-bg-light border flex-shrink-0 align-self-center" data-field="pending">pending</span>{% endif %}
+        {%- if line.cents is not none %}<span class="amount text-nowrap{{ ' text-success' if line.cents > 0 }}" data-field="amount">{{ line.cents | money }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-muted mb-0" data-field="empty">Nothing in the last {{ months }} months.</p>
+    {% endif %}
+    <div class="small text-muted mt-2" data-field="hint">Shows the last {{ months }} months. Read-only: to change your mind, Withdraw or Contribute.</div>
+  </div>
+  {{ footer("Close") }}
+</div>

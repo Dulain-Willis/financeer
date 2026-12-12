@@ -1,0 +1,26 @@
+<form id="new-fund-form" method="post" action="/funds" hx-post="/funds" hx-target="this" hx-swap="outerHTML">
+  <div class="modal-body">
+    <div class="mb-3"><label class="form-label" for="fund-name">Name</label>
+      <input id="fund-name" name="name" class="form-control" placeholder="e.g. Car, Christmas, Emergency"
+             value="{{ typed.name or '' }}"></div>
+    <div class="mb-3"><label class="form-label" for="fund-target">Target</label>
+      <div class="input-group"><span class="input-group-text">$</span>
+        <input id="fund-target" name="target" class="form-control" inputmode="decimal" placeholder="1,000.00"
+               value="{{ typed.target or '' }}"></div></div>
+    <div class="mb-3"><label class="form-label" for="fund-monthly">Monthly contribution <span class="text-muted">(optional)</span></label>
+      <div class="input-group"><span class="input-group-text">$</span>
+        <input id="fund-monthly" name="monthly" class="form-control" inputmode="decimal" placeholder="none"
+               value="{{ typed.monthly or '' }}"></div>
+      <div class="form-text">Starts on the next 1st.</div></div>
+    <div class="mb-1"><label class="form-label" for="fund-start">Start with <span class="text-muted">(optional)</span></label>
+      <div class="input-group"><span class="input-group-text">$</span>
+        <input id="fund-start" name="start" class="form-control" inputmode="decimal" placeholder="0.00"
+               value="{{ typed.start or '' }}"></div>
+      <div class="form-text">Comes out of Available now.</div></div>
+    <div class="text-danger small" role="alert" data-field="error">{{ error or '' }}</div>
+  </div>
+  <div class="modal-footer">
+    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+    <button type="submit" class="btn btn-primary">Create fund</button>
+  </div>
+</form>

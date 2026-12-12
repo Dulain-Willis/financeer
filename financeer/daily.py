@@ -5,8 +5,11 @@ today's date, by its clock:
 - Sync is due when there was no successful sync today and none has been tried
   today. A failed one is not retried until the next day (or "Refresh now");
   its message shows on the Transactions page like any failed sync.
+- Monthly fund contributions are due, after the sync, when this month's have
+  not been handled yet (see funds.run_monthly), so they happen on the 1st, or
+  as soon as the app is up again that month.
 - Backup is due when there is no backup for today yet.
-Both checks survive a restart: they look at the database and the backups
+All checks survive a restart: they look at the database and the backups
 folder, not only at memory.
 """
 import asyncio
@@ -16,7 +19,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
-from financeer import backup, connection, db, sync
+from financeer import backup, connection, db, funds, sync
 from financeer.plaid_adapter import PlaidAdapter
 
 log = logging.getLogger(__name__)
@@ -35,13 +38,17 @@ class DailyJobs:
         self.sync_tried_on: date | None = None
 
     def run_due(self) -> None:
-        """Run whichever jobs are due now. Sync first, so the backup has today's data."""
+        """Run whichever jobs are due now. Sync first, so the monthly step sees today's
+        Checking balance and the backup has today's data."""
         now = self.clock()
         today = now.date()
         if self._sync_due(today):
             self.sync_tried_on = today
             with closing(db.connect(self.db_path)) as conn:
                 sync.sync(conn, self.plaid, connection.access_token(conn, self.env_token), now)
+        with closing(db.connect(self.db_path)) as conn:
+            funds.run_monthly(conn, now)
+            funds.watch_available(conn)  # a "Leave it" lasts only until Available is back at or above $0
         if not backup.backed_up_on(self.backups_dir, today):
             backup.back_up(self.db_path, self.backups_dir, today)
 

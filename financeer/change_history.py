@@ -19,8 +19,9 @@ undone refers to can only be archived, never deleted
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Callable
 
-from financeer import categorization, db, transactions
+from financeer import categorization, db, funds, transactions
 from financeer.categorization import ALL, BulkChange, NotFound, PriorState
 
 BULK, SINGLE = "bulk", "single"
@@ -53,34 +54,78 @@ class Made:
 # --- making a change -----------------------------------------------------------
 
 def choose_category(conn: sqlite3.Connection, plaid_id: str, category_id: int, scope: str,
-                    now: datetime) -> Made:
-    """A category picked in a transaction's dropdown, for just this one or (scope ALL) for all like it."""
+                    now: datetime, overspend_ok: bool = False, past_target: str | None = None) -> Made:
+    """A category picked in a transaction's dropdown, for just this one or (scope ALL) for all like it.
+
+    The Funds module previews the change first. When it would take a Fund below
+    $0 it raises funds.Overspend, unless `overspend_ok` says the owner already
+    said OK in the overspend popup. When it would take a Fund past its target it
+    raises funds.ChangePastTarget, unless `past_target` (funds.FIT or
+    funds.RAISE) answers that. Either way nothing changes until then; the
+    change and what the owner confirmed are recorded together."""
     with db.transaction(conn):
+        targets = categorization.matching_targets(conn, plaid_id) if scope == ALL else [plaid_id]
+        confirm = _checked_funds(conn, {t: category_id for t in targets}, overspend_ok, past_target)
         if scope == ALL:
-            return _record_bulk(conn, plaid_id, categorization.apply_to_matching(conn, plaid_id, category_id), now)
-        prior = _prior_state(conn, plaid_id)
-        categorization.set_category(conn, plaid_id, category_id)
-        return _record_single(conn, prior, now)
+            made = _record_bulk(conn, plaid_id, categorization.apply_to_matching(conn, plaid_id, category_id), now)
+        else:
+            prior = _prior_state(conn, plaid_id)
+            categorization.set_category(conn, plaid_id, category_id)
+            made = _record_single(conn, prior, now)
+        confirm(now)
+        return made
 
 
 def add_and_choose_category(conn: sqlite3.Connection, plaid_id: str, name: str, type: str, group: str,
-                            new_group_name: str, scope: str, now: datetime) -> Made:
-    """"+ Add category" in a transaction's dropdown: add it and use it."""
+                            new_group_name: str, scope: str, now: datetime, past_target: str | None = None) -> Made:
+    """"+ Add category" in a transaction's dropdown: add it and use it. A new
+    category is never a Fund, but moving a charge out of one can take it past
+    its target: asked as in `choose_category`."""
     with db.transaction(conn):
+        targets = categorization.matching_targets(conn, plaid_id) if scope == ALL else [plaid_id]
+        confirm = _checked_funds(conn, {t: None for t in targets}, None, past_target)
         if scope == ALL:
             change = categorization.apply_new_to_matching(conn, plaid_id, name, type, group, new_group_name)
-            return _record_bulk(conn, plaid_id, change, now)
-        prior = _prior_state(conn, plaid_id)
-        categorization.set_new_category(conn, plaid_id, name, type, group, new_group_name)
-        return _record_single(conn, prior, now)
+            made = _record_bulk(conn, plaid_id, change, now)
+        else:
+            prior = _prior_state(conn, plaid_id)
+            categorization.set_new_category(conn, plaid_id, name, type, group, new_group_name)
+            made = _record_single(conn, prior, now)
+        confirm(now)
+        return made
 
 
-def use_suggestion(conn: sqlite3.Connection, plaid_id: str, now: datetime) -> Made:
-    """The one-click choice of Plaid's suggested category."""
+def use_suggestion(conn: sqlite3.Connection, plaid_id: str, now: datetime, past_target: str | None = None) -> Made:
+    """The one-click choice of Plaid's suggested category (never a Fund). Moving
+    a charge out of a Fund can take it past its target: asked as in `choose_category`."""
     with db.transaction(conn):
+        confirm = _checked_funds(conn, {plaid_id: None}, None, past_target)
         prior = _prior_state(conn, plaid_id)
         categorization.use_suggestion(conn, plaid_id)
-        return _record_single(conn, prior, now)
+        made = _record_single(conn, prior, now)
+        confirm(now)
+        return made
+
+
+def _checked_funds(conn: sqlite3.Connection, moves: dict[str, int | None], overspend_ok: bool | None,
+                   past_target: str | None) -> Callable[[datetime], None]:
+    """Ask the Funds module what moving these transactions ({plaid_id: category
+    id, None when not a Fund}) would do. Raises funds.Overspend or
+    funds.ChangePastTarget (overspend first) while the owner has not answered.
+    `overspend_ok` None: this change does not ask about overspending (a refund
+    moved out by "+ Add category" or the suggestion; #28's banner covers it).
+    Returns what records the owner's answers; call it after making the change,
+    in the same database transaction."""
+    proposed = funds.preview(conn, moves)
+    if proposed.overspent and overspend_ok is False:
+        raise funds.Overspend(proposed)
+    past = funds.check_past_target(proposed, past_target)
+
+    def confirm(now: datetime) -> None:
+        if overspend_ok:
+            funds.confirm_overspends(conn, proposed, now)
+        funds.answer_past_target(conn, past, past_target, now)
+    return confirm
 
 
 # --- undo ------------------------------------------------------------------------

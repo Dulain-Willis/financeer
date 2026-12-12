@@ -7,6 +7,9 @@ How each posted transaction is counted (once, never netted across the two sides)
 - in an Income category: Money in (a reversal in it lowers Money in);
 - in a Spending category: that category's spending, and so Money out. Money
   coming back into it, such as a refund, lowers its spending;
+- in a Fund: Money out, net of refunds, also reported as "spent from funds".
+  It never counts in a budget bar or the Spending budget card (the Funds
+  module draws the Fund down instead);
 - with no category yet: Money in or Money out by its direction. It also shows
   in "N transactions ($X) need a category", where $X adds up the amounts
   whatever their direction, until the owner categorizes it.
@@ -21,7 +24,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from financeer import categorization, db, money
-from financeer.categorization import INCOME, NEEDS_CATEGORY, SPENDING, CategoryError
+from financeer.categorization import FUND, INCOME, NEEDS_CATEGORY, SPENDING, CategoryError
 
 WARN_AT = 0.9  # a bar turns orange at 90% of its budget
 
@@ -88,6 +91,7 @@ class MonthBudget:
     month: str  # "YYYY-MM"
     money_in_cents: int
     money_out_cents: int  # shown as a positive amount
+    spent_from_funds_cents: int  # the part of Money out that is Fund spending, net of refunds
     spending: Measure  # all Spending categories together
     groups: list[GroupLine]  # in group order, "No group" last; empty groups left out
     needs_category_count: int
@@ -102,14 +106,15 @@ def month_budget(conn: sqlite3.Connection, month: str) -> MonthBudget:
         SELECT
           SUM(CASE WHEN c.type = :income THEN t.amount_cents
                    WHEN c.id IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS money_in,
-          SUM(CASE WHEN c.type = :spending THEN -t.amount_cents
+          SUM(CASE WHEN c.type IN (:spending, :fund) THEN -t.amount_cents
                    WHEN c.id IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS money_out,
+          SUM(CASE WHEN c.type = :fund THEN -t.amount_cents ELSE 0 END) AS from_funds,
           SUM({NEEDS_CATEGORY}) AS needs_count,
           SUM(CASE WHEN {NEEDS_CATEGORY} THEN abs(t.amount_cents) ELSE 0 END) AS needs_cents
         FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
         WHERE t.pending = 0 AND substr(t.date, 1, 7) = :month
         """.format(NEEDS_CATEGORY=NEEDS_CATEGORY),
-        {"income": INCOME, "spending": SPENDING, "month": month}).fetchone()
+        {"income": INCOME, "spending": SPENDING, "fund": FUND, "month": month}).fetchone()
     pending = conn.execute("SELECT COUNT(*) FROM transactions WHERE pending = 1 AND substr(date, 1, 7) = ?",
                            (month,)).fetchone()[0]
     spent = {r["category_id"]: -r["total"] for r in conn.execute(
@@ -137,6 +142,7 @@ def month_budget(conn: sqlite3.Connection, month: str) -> MonthBudget:
         month=month,
         money_in_cents=totals["money_in"] or 0,
         money_out_cents=totals["money_out"] or 0,
+        spent_from_funds_cents=totals["from_funds"] or 0,
         spending=Measure(**_sum(group_lines)),
         groups=group_lines,
         needs_category_count=totals["needs_count"] or 0,
@@ -170,7 +176,7 @@ def set_category_budget(conn: sqlite3.Connection, category_id: int, amount: str,
     months keep theirs. `amount` is what the owner typed ("250", "$1,200.50");
     empty or 0 means no budget. Raises BudgetError for anything else."""
     cents = parse_amount(amount)
-    if categorization.category(conn, category_id).type == INCOME and cents is not None:
+    if categorization.category(conn, category_id).type != SPENDING and cents is not None:
         raise BudgetError("Only Spending categories have a budget.")
     with db.transaction(conn):
         conn.execute(
