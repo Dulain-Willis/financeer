@@ -12,6 +12,7 @@ that day or after counts after an archive made "now".
 from tests.actions import picker, set_category
 from tests.html import row, rows
 from tests.test_fund_contributions import balance, cards, checking, contribute, new_fund, summary, toast
+from tests.conftest import both_funds_layouts  # noqa: F401  (every test runs in both Funds layouts)
 
 HX = {"HX-Request": "true"}
 

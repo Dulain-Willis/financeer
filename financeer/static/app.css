@@ -56,6 +56,7 @@ body { background: #f5f6f8; }
 .progress.fund { height: 10px; }
 .bar-fund { background: #0d6efd; }
 .bar-full { background: #198754; }
+.fund-card .bal { font-size: 1.5rem; font-weight: 700; }  /* Funds as cards (Settings: Funds layout) */
 /* Fund history dialog */
 .fund-history li { font-size: .9rem; }
 .fund-history .history-date { width: 64px; }

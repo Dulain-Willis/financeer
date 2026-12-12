@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from financeer import (budget, categorization, change_history, connection, daily, db, funds, money, months,
+from financeer import (app_settings, budget, categorization, change_history, connection, daily, db, funds, money, months,
                        sync, transactions)
 from financeer.categorization import CategoryError, NotFound
 from financeer.plaid_adapter import PlaidAdapter, PlaidError
@@ -47,8 +47,15 @@ def notices_context(request: Request) -> dict:
     return {"open_notices": open_notices}
 
 
+def layout_context(request: Request) -> dict:
+    """Every page and fragment gets the Funds layout setting ("table" or "cards"),
+    so the Funds page, its swapped-in list and the Budget page pick the same one."""
+    with closing(db.connect(request.app.state.db_path)) as conn:
+        return {"funds_layout": app_settings.funds_layout(conn)}
+
+
 templates = Jinja2Templates(directory=PACKAGE_DIR / "templates",
-                            context_processors=[connection_context, notices_context])
+                            context_processors=[connection_context, notices_context, layout_context])
 
 
 class LinkTokenRequest(BaseModel):
@@ -604,6 +611,22 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         with closing(db.connect(db_path)) as conn:
             connection.check_with_plaid(conn, plaid, env_token)  # bank name, expired login
         return templates.TemplateResponse(request, "settings.html", {"section": "settings", "synced": synced})
+
+    @app.post("/settings/funds-layout")
+    def set_funds_layout(request: Request, layout: str = Form("")):
+        """Funds layout on Settings: Table or Cards, for the Funds page and the Budget
+        Funds section. HTMX (the radio buttons save on change) gets a toast; a plain post
+        goes back to Settings."""
+        with closing(db.connect(db_path)) as conn:
+            try:
+                app_settings.set_funds_layout(conn, layout)
+            except app_settings.SettingError as error:
+                return PlainTextResponse(str(error), status_code=422)
+        if is_htmx(request):
+            return Response(status_code=204, headers={"HX-Trigger": json.dumps(
+                {"showToast": {"message": "Funds now show as cards." if layout == app_settings.CARDS
+                                else "Funds now show as a table."}})})
+        return RedirectResponse("/settings", status_code=303)
 
     @app.post("/settings/refresh")
     def settings_refresh():

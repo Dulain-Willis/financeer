@@ -5,7 +5,7 @@
 {%- elif (cents > 0) == plus %}+{{ cents | abs | dollars }}
 {%- else %}&minus;{{ cents | abs | dollars }}{% endif -%}
 {%- endmacro %}
-<div class="card">
+<div class="card" data-layout="budget-funds-table">
   <table class="table mb-0 align-middle">
     <thead><tr><th>Fund</th><th class="text-end">Start of month</th><th class="text-end">Added</th>
       <th class="text-end">Spent</th><th class="text-end" data-field="end-label">{{ "End of month" if past_month else "Now" }}</th>

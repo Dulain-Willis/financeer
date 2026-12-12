@@ -1,5 +1,6 @@
 """Funds: creating a Fund and the Funds page (ticket #22)."""
 from tests.html import rows
+from tests.conftest import both_funds_layouts  # noqa: F401  (every test runs in both Funds layouts)
 
 HX = {"HX-Request": "true"}
 

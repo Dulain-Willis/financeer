@@ -7,6 +7,7 @@ import os
 import socket
 import threading
 import time
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 
+from financeer import app_settings, db
 from financeer.app import create_app
 from tests.fakes import FakePlaid
 
@@ -40,9 +42,30 @@ def fake_plaid():
 
 
 @pytest.fixture
-def app(db_path, fake_plaid):
-    return create_app(db_path=db_path, plaid=fake_plaid, access_token=FAKE_ACCESS_TOKEN,
-                      clock=lambda: NOW)
+def funds_layout():
+    """The Funds layout setting the app starts with. A Funds test module runs every test
+    in both layouts by importing `both_funds_layouts`, which overrides it."""
+    return app_settings.TABLE
+
+
+@pytest.fixture(name="funds_layout", params=app_settings.FUNDS_LAYOUTS)
+def both_funds_layouts(request):
+    """Every test in the module that imports this runs once per Funds layout (table, cards)."""
+    return request.param
+
+
+def use_funds_layout(db_path: Path, layout: str) -> None:
+    """Set the Funds layout in an app's database (after create_app has migrated it)."""
+    with closing(db.connect(db_path)) as conn:
+        app_settings.set_funds_layout(conn, layout)
+
+
+@pytest.fixture
+def app(db_path, fake_plaid, funds_layout):
+    app = create_app(db_path=db_path, plaid=fake_plaid, access_token=FAKE_ACCESS_TOKEN,
+                     clock=lambda: NOW)
+    use_funds_layout(db_path, funds_layout)
+    return app
 
 
 @pytest.fixture

@@ -3,6 +3,7 @@ clear its Monthly fund contribution. Lowering the target below the Current fund
 balance says how much goes back to Available, and saving sends it there."""
 from tests.html import row, rows
 from tests.test_fund_contributions import HX, balance, cards, checking, contribute, new_fund, summary, target, toast
+from tests.conftest import both_funds_layouts  # noqa: F401  (every test runs in both Funds layouts)
 
 
 def fund_row(client, name: str) -> dict:

@@ -15,6 +15,7 @@ from tests.html import row, rows
 from tests.test_daily import CHECK_EVERY, Clock, wait_until
 from tests.test_fund_contributions import checking, contribute, new_fund, withdraw
 from tests.test_fund_overspend import categorize
+from tests.conftest import both_funds_layouts, use_funds_layout  # noqa: F401  (every test runs in both Funds layouts)
 
 
 @pytest.fixture
@@ -23,8 +24,9 @@ def clock():
 
 
 @pytest.fixture
-def client(db_path, fake_plaid, clock):
+def client(db_path, fake_plaid, clock, funds_layout):
     app = create_app(db_path=db_path, plaid=fake_plaid, access_token=FAKE_ACCESS_TOKEN, clock=clock)
+    use_funds_layout(db_path, funds_layout)
     with TestClient(app) as c:
         yield c
 

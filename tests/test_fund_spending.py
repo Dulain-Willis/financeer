@@ -9,6 +9,7 @@ The fake bank uses Plaid's sign: amount="40" is money out, amount="-40" is money
 from tests.actions import category_id, picker, set_category
 from tests.html import row, rows
 from tests.test_fund_contributions import balance, cards, checking, contribute, new_fund
+from tests.conftest import both_funds_layouts  # noqa: F401  (every test runs in both Funds layouts)
 
 HX = {"HX-Request": "true"}
 
