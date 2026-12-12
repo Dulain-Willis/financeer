@@ -51,3 +51,4 @@ body { background: #f5f6f8; }
 .group-row td { background: #eef1f5; font-weight: 600; }
 .money-card .num { font-size: 1.6rem; font-weight: 700; }
 .money-card .num.amount-in { color: #157347; }
+.money-card .num.neg-num { color: #dc3545; }  /* Available below $0 */

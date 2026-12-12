@@ -33,7 +33,29 @@
       {% endfor %}
     </select>
   </form>
+  {% if past_month %}<span class="small text-muted" data-field="past-month-note">Past month: Checking and Available only show for today.</span>{% endif %}
 </div>
+
+{% if balances %}
+{# Current month only: the bank's Checking balance and how much of it is set aside. #}
+<div class="row g-3 mb-3" data-row="balance">
+  <div class="col-md-4"><div class="card money-card"><div class="card-body">
+    <div class="text-muted small">Checking</div>
+    <div class="num" data-field="checking">{{ balances.checking_cents | dollars }}</div>
+    <div class="small text-muted" data-field="as-of">as of {{ balances.as_of | sync_time }}</div>
+  </div></div></div>
+  <div class="col-md-4"><div class="card money-card"><div class="card-body">
+    <div class="text-muted small">In funds</div>
+    <div class="num text-muted" data-field="in-funds">{{ balances.in_funds_cents | dollars }}</div>
+    <div class="small text-muted">Set aside in funds</div>
+  </div></div></div>
+  <div class="col-md-4"><div class="card money-card{% if balances.available_cents < 0 %} border-danger{% endif %}"><div class="card-body">
+    <div class="text-muted small">Available</div>
+    <div class="num{% if balances.available_cents < 0 %} neg-num{% endif %}" data-field="available">{{ balances.available_cents | dollars }}</div>
+    <div class="small text-muted">Checking minus funds</div>
+  </div></div></div>
+</div>
+{% endif %}
 
 {% if not has_transactions %}
 {{ empty_state("bi-pie-chart", "No transactions yet",

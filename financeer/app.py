@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from financeer import budget, categorization, change_history, connection, daily, db, money, months, sync, transactions
+from financeer import budget, categorization, change_history, checking, connection, daily, db, money, months, sync, transactions
 from financeer.categorization import CategoryError, NotFound
 from financeer.plaid_adapter import PlaidAdapter, PlaidError
 
@@ -146,7 +146,10 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             return templates.TemplateResponse(request, "budget.html", {
                 "section": "budget", "months": offered, "month": month,
                 "has_transactions": transactions.history_start(conn) is not None,
-                "budget": budget.month_budget(conn, month)})
+                "budget": budget.month_budget(conn, month),
+                # Only today's balance is known, so past months show no Checking or Available.
+                "balances": checking.balances(conn) if month == current_month() else None,
+                "past_month": month != current_month()})
 
     @app.exception_handler(NotFound)
     def not_found(request: Request, error: NotFound):

@@ -1,8 +1,8 @@
 """Sync: bring the bank's transactions into the database.
 
 Asks Plaid for everything added, modified and removed since the stored
-cursor, then applies it all in one database transaction together with the
-new cursor. If Plaid fails, nothing is written except the error message, so
+cursor, and for the Checking balance, then applies it all in one database
+transaction together with the new cursor. If Plaid fails, nothing is written except the error message, so
 existing data is never lost or half-updated.
 
 A transaction's owner fields (category, set-individually flag, note) are
@@ -22,7 +22,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 
-from financeer import categorization, connection, db
+from financeer import categorization, checking, connection, db
 from financeer.matching import matching_key
 from financeer.plaid_adapter import LOGIN_REQUIRED, UNREACHABLE, PlaidAdapter, PlaidError, PlaidTransaction
 
@@ -42,6 +42,7 @@ def sync(conn: sqlite3.Connection, plaid: PlaidAdapter, access_token: str, now: 
     cursor = state["sync_cursor"]
     try:
         changes = plaid.sync_transactions(access_token, cursor)
+        account = checking.checking_account(plaid.get_accounts(access_token))
     except PlaidError as error:
         if error.error_code == LOGIN_REQUIRED:
             connection.mark_login_required(conn, True)  # shows the Reconnect banner
@@ -54,6 +55,8 @@ def sync(conn: sqlite3.Connection, plaid: PlaidAdapter, access_token: str, now: 
             _upsert(conn, tx)
         for plaid_id in changes.removed:
             conn.execute("DELETE FROM transactions WHERE plaid_id = ?", (plaid_id,))
+        if account:
+            checking.store(conn, account, now)
         conn.execute(
             "UPDATE connection SET sync_cursor = ?, last_synced_at = ?, last_sync_error = NULL, "
             "login_required = 0, new_connection = 0",
