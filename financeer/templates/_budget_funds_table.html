@@ -19,6 +19,9 @@
           {%- if f.full %} <span class="badge text-bg-success" data-field="full">Full</span>{% endif %}
           {%- if f.overspent_cents %}
           <div class="small text-muted" data-field="overspent">{{ f.overspent_cents | dollars }} more than the fund had came out of Available</div>
+          {%- endif %}
+          {%- if f.held_at_target_cents %}
+          <div class="small text-muted" data-field="held-at-target">{{ f.held_at_target_cents | dollars }} stayed in Available: the fund was at its target</div>
           {%- endif %}</td>
         <td class="text-end amount" data-field="start">{{ f.start_cents | dollars }}</td>
         <td class="text-end amount{% if f.added_cents > 0 %} text-success{% endif %}" data-field="added">{{ signed(f.added_cents, true) }}</td>
