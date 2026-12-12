@@ -1,0 +1,24 @@
+{# A Fund's History dialog (loaded into #fund-dialog): read-only, newest first. #}
+<div data-row="fund-history">
+  <div class="modal-header"><h5 class="modal-title" id="fund-dialog-title" data-field="title">{{ fund.name }} history</h5>
+    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+  <div class="modal-body">
+    {% if lines %}
+    <ul class="list-unstyled fund-history mb-0">
+      {% for line in lines %}
+      <li class="d-flex gap-2 py-1 border-bottom" data-row="line-{{ loop.index }}">
+        <span class="text-muted flex-shrink-0 history-date" data-field="date">{% if not line.note %}{{ line.day | short_date }}{% endif %}</span>
+        <span class="flex-grow-1{{ ' small text-muted' if line.note or line.cents is none }}" data-field="what">
+          {%- if line.note %}&#8627; {% endif %}{{ line.what }}</span>
+        {%- if line.pending %}<span class="badge text-bg-light border flex-shrink-0 align-self-center" data-field="pending">pending</span>{% endif %}
+        {%- if line.cents is not none %}<span class="amount text-nowrap{{ ' text-success' if line.cents > 0 }}" data-field="amount">{{ line.cents | money }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-muted mb-0" data-field="empty">Nothing in the last {{ months }} months.</p>
+    {% endif %}
+    <div class="small text-muted mt-2" data-field="hint">Shows the last {{ months }} months. Read-only: to change your mind, Withdraw or Contribute.</div>
+  </div>
+  <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Close</button></div>
+</div>
