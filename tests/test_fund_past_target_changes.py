@@ -285,3 +285,32 @@ def test_an_answer_for_a_pending_refund_holds_once_it_posts(client, fake_plaid):
     assert category_of(client, "posted") == "Car"
     assert balance(client, "Car") == "$1,150.00"
     assert target(client, "Car") == "$1,150.00"
+
+
+# ---- History and the Budget page's Funds section (#34, #36) -----------------------
+
+def test_a_refund_held_at_the_target_reconciles_in_history_and_the_budget_page(client, fake_plaid):
+    from tests.test_budget_funds import section_row
+    from tests.test_fund_history import history
+    car = a_full_car_fund(client, fake_plaid)
+    a_refund(client, fake_plaid)
+    choose(client, "refund", "Car", past_target="fit")
+
+    lines = [(line["what"], line.get("amount")) for line in history(client, car)]
+    assert lines[:2] == [("AUTOZONE REFUND", "+$150.00"),
+                         ("↳ Car was at its target, so $150.00 stayed in Available", None)]
+    month = section_row(client, "2026-12", "Car")
+    assert (month["start"], month["added"], month["spent"], month["end"]) == (
+        "$0.00", "+$1,000.00", "+$150.00", "$1,000.00")
+    assert month["held-at-target"] == "$150.00 stayed in Available: the fund was at its target"
+
+
+def test_a_refund_that_raised_the_target_has_nothing_held(client, fake_plaid):
+    from tests.test_budget_funds import section_row
+    a_full_car_fund(client, fake_plaid)
+    a_refund(client, fake_plaid)
+    choose(client, "refund", "Car", past_target="raise")
+
+    month = section_row(client, "2026-12", "Car")
+    assert month["end"] == "$1,150.00"
+    assert "held-at-target" not in month

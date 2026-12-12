@@ -444,3 +444,62 @@ document.body.addEventListener("fundSaved", function () {
     if (first) first.select();
   });
 })();
+
+// ---- Banners: a banner's dialog (like short on the 1st's Decide) ------------------
+// The banner's button loads the dialog's content into #notice-dialog, then it opens.
+(function () {
+  var dialog = document.getElementById("notice-dialog");
+  if (!dialog) return;
+  var modal = bootstrap.Modal.getOrCreateInstance(dialog);
+  document.addEventListener("htmx:afterSwap", function (event) {
+    if (event.detail.target.closest("#notice-dialog") && event.detail.requestConfig.verb === "get") modal.show();
+  });
+  document.addEventListener("htmx:afterSettle", addUpSplit);  // a loaded or refused-and-shown-again split
+  dialog.addEventListener("shown.bs.modal", function () {
+    var first = dialog.querySelector("input:not([type=hidden])");
+    if (first) first.select();
+  });
+})();
+
+// A dialog's answer changed money, so every number on the page may be stale:
+// reload, then show the toast (kept across the reload in sessionStorage).
+document.body.addEventListener("reloadWithToast", function (event) {
+  // Only the message: htmx adds the requesting element to the detail, which can't be stored.
+  sessionStorage.setItem("toastAfterReload", JSON.stringify({ message: event.detail.message }));
+  location.reload();
+});
+(function () {
+  var stored = sessionStorage.getItem("toastAfterReload");
+  if (!stored) return;
+  sessionStorage.removeItem("toastAfterReload");
+  showToast(JSON.parse(stored));
+})();
+
+// A split dialog (form[data-split], data-available in cents): the total of its
+// amounts against Available as they are typed; saving waits until it fits.
+function addUpSplit() {
+  var form = document.querySelector("form[data-split]");
+  if (!form) return;
+  var cents = 0, bad = false;
+  form.querySelectorAll("[data-split-amount]").forEach(function (input) {
+    var text = input.value.replace(/[$,\s]/g, "");
+    if (!text) return;
+    if (!/^\d*(\.\d{0,2})?$/.test(text)) { bad = true; return; }
+    cents += Math.round(parseFloat(text || "0") * 100);
+  });
+  var available = parseInt(form.dataset.available, 10);
+  var fits = !bad && cents <= available;
+  var hint = form.querySelector("[data-split-total]");
+  hint.className = "small mt-2 " + (fits ? "text-muted" : "text-danger");
+  hint.textContent = bad ? "Enter amounts like 50.00."
+    : "Total " + dollars(cents) + " of " + dollars(available) + " Available" + (fits ? "" : ": lower some amounts");
+  form.querySelector("button[value=split]").disabled = !fits;
+}
+function dollars(cents) {
+  var sign = cents < 0 ? "-" : "";
+  cents = Math.abs(cents);
+  return sign + "$" + Math.floor(cents / 100).toLocaleString("en-US") + "." + String(cents % 100).padStart(2, "0");
+}
+document.addEventListener("input", function (event) {
+  if (event.target.matches("form[data-split] [data-split-amount]")) addUpSplit();
+});

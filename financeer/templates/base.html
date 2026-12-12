@@ -44,6 +44,10 @@
   <div id="notices" hx-get="/notices" hx-trigger="showToast from:body" hx-swap="innerHTML">
     {% include "_notices.html" %}
   </div>
+  {# A banner's dialog (like short on the 1st's Decide): its button loads the content, static/app.js opens it. #}
+  <div class="modal fade" id="notice-dialog" tabindex="-1" aria-labelledby="notice-dialog-title">
+    <div class="modal-dialog"><div class="modal-content"></div></div>
+  </div>
 
   <main class="container-fluid px-4 py-4">
     {% block content %}{% endblock %}
