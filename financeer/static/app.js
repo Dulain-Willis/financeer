@@ -366,7 +366,7 @@ document.addEventListener("click", function (event) {
   select.classList.remove("d-none");
 });
 
-// ---- Funds page: the New fund, Contribute and Withdraw dialogs ----------------
+// ---- Funds page: the New fund, Contribute, Withdraw and Settings dialogs ----------------
 
 // A fund was created, or money moved: close the dialogs and empty New fund for the next one.
 document.body.addEventListener("fundSaved", function () {
@@ -385,7 +385,7 @@ document.body.addEventListener("fundSaved", function () {
   if (dialog.hasAttribute("data-open")) bootstrap.Modal.getOrCreateInstance(dialog).show();  // a refused plain post
   dialog.addEventListener("shown.bs.modal", function () { document.getElementById("fund-name").focus(); });
 })();
-// Contribute / Withdraw: the row's button loads the dialog's content, then it opens.
+// Contribute / Withdraw / Settings: the row's button or menu loads the dialog's content, then it opens.
 (function () {
   var dialog = document.getElementById("fund-dialog");
   if (!dialog) return;
@@ -395,7 +395,8 @@ document.body.addEventListener("fundSaved", function () {
     if (event.detail.target.closest("#fund-dialog") && event.detail.requestConfig.verb === "get") modal.show();
   });
   dialog.addEventListener("shown.bs.modal", function () {
-    var amount = document.getElementById("fund-amount");  // the over-target question has none
-    if (amount) amount.select();
+    // The over-target question has no field; Settings starts on the name.
+    var first = document.getElementById("fund-amount") || document.getElementById("fund-settings-name");
+    if (first) first.select();
   });
 })();
