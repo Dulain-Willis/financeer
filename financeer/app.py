@@ -618,6 +618,8 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                 message, status = str(error), 422
         if not is_htmx(request):
             return RedirectResponse(back_to_referer(request), status_code=303)
+        if status == 200 and funds.answer_moves_money(kind, answer):
+            return reload_with_toast(message)  # e.g. a raised target: the page's numbers change too
         return templates.TemplateResponse(request, "_notices.html", {}, status_code=status, headers={
             "HX-Trigger": json.dumps({"showToast": {"message": message}})})
 
