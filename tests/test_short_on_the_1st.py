@@ -151,3 +151,23 @@ def test_money_arriving_later_does_not_trigger_a_retry(short_app, fake_plaid, cl
         assert [balance(client, name) for name in ("Car", "Christmas", "Vacation")] == ["$0.00"] * 3
         [banner] = banners(client)
         assert banner["detail"] == "$300.00 was due but only $200.00 is Available, so nothing was set aside."
+
+
+def test_a_target_changed_after_the_1st_is_the_one_the_split_checks(short_app, fake_plaid, clock):
+    """Targets come from the Fund's history (#29): a target lowered after the 1st caps the split."""
+    with TestClient(short_app) as client:
+        car, christmas, vacation = short_in_december(client, fake_plaid, clock)
+        client.post(f"/funds/{christmas}/settings", data={"name": "Christmas", "target": "30", "monthly": "50"})
+
+        response = decide(client, "2026-12", "split", {christmas: "40"})
+
+        assert response.status_code == 422
+        assert {r["id"]: r for r in rows(response.text)}["short-dialog"]["error"] == (
+            "Christmas has room for only $30.00 before its target.")
+        assert balance(client, "Christmas") == "$0.00"
+
+        client.post(f"/funds/{christmas}/settings", data={"name": "Christmas", "target": "900", "monthly": "50"})
+        response = decide(client, "2026-12", "split", {christmas: "200"})
+
+        assert reload_toast(response)["message"] == "Set aside $200.00 in funds for December."
+        assert balance(client, "Christmas") == "$200.00"
