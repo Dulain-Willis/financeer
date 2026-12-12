@@ -184,7 +184,7 @@ def available(conn: sqlite3.Connection) -> int | None:
 # The Budget page's Funds section: what each Fund did in one calendar month,
 # read from the walk at the month's two edges plus the events in between.
 
-_END_OF_DAY = "T23:59:59.999999"  # a day's last moment (where `_history` counts its transactions)
+_END_OF_DAY = "T23:59:59.999999"  # a day's last moment (where `_history` counts a transaction at the latest)
 
 @dataclass(frozen=True)
 class FundMonth:
@@ -592,11 +592,12 @@ class Overspend(Exception):
         self.preview = preview
 
 
-def preview(conn: sqlite3.Connection, moves: Mapping[str, int | None]) -> Preview:
+def preview(conn: sqlite3.Connection, moves: Mapping[str, int | None], now: datetime) -> Preview:
     """What giving each transaction in `moves` ({plaid_id: category id, or None
-    for no category or one that is not a Fund}) its new category would do to
-    every Fund it touches and to Available. Changes nothing."""
-    before, after = _walk(conn), _walk(conn, moves=moves)
+    for no category or one that is not a Fund}) its new category `now` would do
+    to every Fund it touches and to Available. Changes nothing."""
+    moved_at = _iso(now)
+    before, after = _walk(conn), _walk(conn, moves=moves, moved_at=moved_at)
     old = {r["plaid_id"]: (r["id"], r["category_id"], r["amount_cents"]) for r in conn.execute(
         f"SELECT id, plaid_id, category_id, amount_cents FROM transactions"
         f" WHERE plaid_id IN ({','.join('?' * len(moves))})", list(moves))}
@@ -614,7 +615,7 @@ def preview(conn: sqlite3.Connection, moves: Mapping[str, int | None]) -> Previe
                           max(0, after[r["id"]].below_zero_cents - before[r["id"]].below_zero_cents),
                           _new_past_target(before[r["id"]], after[r["id"]]))
                for r in rows if r["id"] in moved or before[r["id"]] != after[r["id"]]]
-    effects = [_with_raise(conn, moves, effect, before[effect.fund_id], after[effect.fund_id])
+    effects = [_with_raise(conn, moves, moved_at, effect, before[effect.fund_id], after[effect.fund_id])
                if effect.past_target_cents else effect for effect in effects]
     plaid_ids = {row_id: plaid_id for plaid_id, (row_id, _, _) in old.items()}
     overflows = [(plaid_ids[row_id], fund_id, cents) for fund_id, state in after.items()
@@ -638,17 +639,18 @@ def _new_past_target(before: _State, after: _State) -> int:
 _ALL = 1 << 62  # an answer that covers any amount (while previewing "raise the target")
 
 
-def _with_raise(conn: sqlite3.Connection, moves: Mapping[str, int | None], effect: FundEffect,
+def _with_raise(conn: sqlite3.Connection, moves: Mapping[str, int | None], moved_at: str, effect: FundEffect,
                 before: _State, after: _State) -> FundEffect:
     """`effect` with what the over-target question needs: the overflowing events
     each answer would cover, and where "Raise the target" would leave the Fund."""
-    fit_events, raise_events, raised = _answer_events(conn, effect.fund_id, after, before.past_target, moves)
+    fit_events, raise_events, raised = _answer_events(conn, effect.fund_id, after, before.past_target, moves,
+                                                      moved_at)
     return replace(effect, target_cents=before.target_cents, raised_target_cents=raised.target_cents,
                    raised_balance_cents=raised.balance_cents, fit_events=fit_events, raise_events=raise_events)
 
 
 def _answer_events(conn: sqlite3.Connection, fund_id: int, after: _State, before: Mapping[str, int],
-                   moves: Mapping[str, int | None] | None = None
+                   moves: Mapping[str, int | None] | None = None, moved_at: str = ""
                    ) -> tuple[tuple[tuple[str, int], ...], tuple[tuple[str, int], ...], _State]:
     """For the events that take a Fund past its target with no answer in `after`
     (beyond what `before` already had unanswered): the (event key, cents) rows
@@ -664,7 +666,7 @@ def _answer_events(conn: sqlite3.Connection, fund_id: int, after: _State, before
         if not more:
             break
         raise_events += more
-        raised = _walk(conn, moves=moves,
+        raised = _walk(conn, moves=moves, moved_at=moved_at,
                        answers=answers | {(fund_id, k): (RAISE, _ALL) for k in raise_events})[fund_id]
     return (tuple((k, after.over_target[k]) for k in new),
             tuple((k, raised.over_target[k]) for k in raise_events), raised)
@@ -1245,19 +1247,22 @@ class _Step:
 
 
 def _history(conn: sqlite3.Connection, until: str | None = None,
-             moves: Mapping[str, int | None] | None = None) -> list[_Event]:
+             moves: Mapping[str, int | None] | None = None, moved_at: str = "") -> list[_Event]:
     """Every Fund's history in the order it happened, up to `until` (ISO time, inclusive).
 
-    Ledger entries carry the moment they were made. Transactions (posted and
-    pending; a pending one the bank drops is deleted by sync, so it stops
-    counting) have a date and the moment the app first saw them: one counts at
-    the end of its date, or when first seen if that is earlier (so an entry the
-    owner makes after a charge appeared comes after it, #29), and never before
-    the Fund existed (one dated earlier counts just after the Fund's creation).
-    At the same moment, ledger entries come before transactions.
+    It is ordered by when things happened to the Fund. Ledger entries carry
+    the moment they were made. A transaction (posted or pending; a pending one
+    the bank drops is deleted by sync, so it stops counting) counts at the end
+    of its date, or when the app first saw it if that is earlier (so an entry
+    the owner makes after a charge appeared comes after it, #29), but never
+    before it was put in that Fund (fund_assigned_at: a charge put in a Fund
+    after a contribution comes out of that contribution, however old its date),
+    nor before the Fund existed. At the same moment, ledger entries come before
+    transactions.
 
     `moves` ({plaid_id: category id or None}) replays history as if those
-    transactions had those categories instead: what a proposed change would do (`preview`)."""
+    transactions had those categories instead, any moved into a Fund put there
+    at `moved_at` (ISO time): what a proposed change would do (`preview`)."""
     moves = moves or {}
     entries = [_Event(r["at"], r["id"], r["fund_id"], r["kind"], r["amount_cents"]) for r in conn.execute(
         "SELECT id, fund_id, kind, amount_cents, at FROM fund_entries")]
@@ -1266,12 +1271,14 @@ def _history(conn: sqlite3.Connection, until: str | None = None,
         created[entry.fund_id] = min(created.get(entry.fund_id, entry.at), entry.at)
     fund_ids = {r["id"] for r in conn.execute("SELECT id FROM categories WHERE type = ?", (FUND,))}
     spent = []
-    for r in conn.execute("SELECT id, plaid_id, category_id, amount_cents, date, seen_at FROM transactions"):
+    for r in conn.execute("SELECT id, plaid_id, category_id, amount_cents, date, seen_at, fund_assigned_at"
+                          " FROM transactions"):
         category_id = moves.get(r["plaid_id"], r["category_id"])
         if category_id in fund_ids:
-            end_of_day = r["date"] + "T23:59:59.999999"
+            end_of_day = r["date"] + _END_OF_DAY
             at = min(end_of_day, r["seen_at"] or end_of_day)
-            spent.append(_Event(max(at, created.get(category_id, "")), r["id"],
+            put_in = r["fund_assigned_at"] if category_id == r["category_id"] else moved_at
+            spent.append(_Event(max(at, put_in or "", created.get(category_id, "")), r["id"],
                                 category_id, TRANSACTION, r["amount_cents"]))
     return sorted((e for e in entries + spent if until is None or e.at <= until),
                   key=lambda e: (e.at, e.kind == TRANSACTION, e.seq))
@@ -1279,16 +1286,16 @@ def _history(conn: sqlite3.Connection, until: str | None = None,
 
 def _walk(conn: sqlite3.Connection, until: str | None = None,
           moves: Mapping[str, int | None] | None = None, steps: list["_Step"] | None = None,
-          answers: dict[tuple[int, str], tuple[str, int]] | None = None) -> dict[int, _State]:
+          answers: dict[tuple[int, str], tuple[str, int]] | None = None, moved_at: str = "") -> dict[int, _State]:
     """Every Fund's state (archived ones too) after its history up to `until` (None: everything so far),
-    with `moves` as in `_history`. Given a `steps` list, appends what each event did to its Fund, in
+    with `moves` and `moved_at` as in `_history`. Given a `steps` list, appends what each event did to its Fund, in
     walk order (for History, #34, and the Budget page's per-month activity, #36). `answers`
     replays it with other over-target answers than the recorded ones (`_answers`; for `preview`)."""
     if answers is None:
         answers = _answers(conn)
     states = {r["id"]: _State(r["fund_target_cents"])
               for r in conn.execute("SELECT id, fund_target_cents FROM categories WHERE type = ?", (FUND,))}
-    for event in _history(conn, until, moves):
+    for event in _history(conn, until, moves, moved_at):
         state = states[event.fund_id]
         before = _Step(event, state.balance_cents, state.balance_cents, state.below_zero_cents, state.kept_out_cents,
                        state.archived)

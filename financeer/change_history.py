@@ -3,7 +3,8 @@
 Each category change the owner makes goes through this module, which makes
 the change and records it in one database transaction: either both happen
 or neither does. The record holds each affected transaction's prior state
-(its category and whether that was set individually). A bulk change ("Also
+(its category, whether that was set individually, and when it was put in its
+Fund, if it was in one). A bulk change ("Also
 apply to the N others like it") also records the saved categorization it
 created, or the category that saved categorization had before.
 
@@ -65,14 +66,14 @@ def choose_category(conn: sqlite3.Connection, plaid_id: str, category_id: int, s
     change and what the owner confirmed are recorded together."""
     with db.transaction(conn):
         targets = categorization.matching_targets(conn, plaid_id) if scope == ALL else [plaid_id]
-        confirm = _checked_funds(conn, {t: category_id for t in targets}, overspend_ok, past_target)
+        confirm = _checked_funds(conn, {t: category_id for t in targets}, overspend_ok, past_target, now)
         if scope == ALL:
-            made = _record_bulk(conn, plaid_id, categorization.apply_to_matching(conn, plaid_id, category_id), now)
+            made = _record_bulk(conn, plaid_id, categorization.apply_to_matching(conn, plaid_id, category_id, now), now)
         else:
             prior = _prior_state(conn, plaid_id)
-            categorization.set_category(conn, plaid_id, category_id)
+            categorization.set_category(conn, plaid_id, category_id, now)
             made = _record_single(conn, prior, now)
-        confirm(now)
+        confirm()
         return made
 
 
@@ -83,15 +84,15 @@ def add_and_choose_category(conn: sqlite3.Connection, plaid_id: str, name: str, 
     its target: asked as in `choose_category`."""
     with db.transaction(conn):
         targets = categorization.matching_targets(conn, plaid_id) if scope == ALL else [plaid_id]
-        confirm = _checked_funds(conn, {t: None for t in targets}, None, past_target)
+        confirm = _checked_funds(conn, {t: None for t in targets}, None, past_target, now)
         if scope == ALL:
-            change = categorization.apply_new_to_matching(conn, plaid_id, name, type, group, new_group_name)
+            change = categorization.apply_new_to_matching(conn, plaid_id, name, type, now, group, new_group_name)
             made = _record_bulk(conn, plaid_id, change, now)
         else:
             prior = _prior_state(conn, plaid_id)
-            categorization.set_new_category(conn, plaid_id, name, type, group, new_group_name)
+            categorization.set_new_category(conn, plaid_id, name, type, now, group, new_group_name)
             made = _record_single(conn, prior, now)
-        confirm(now)
+        confirm()
         return made
 
 
@@ -99,16 +100,16 @@ def use_suggestion(conn: sqlite3.Connection, plaid_id: str, now: datetime, past_
     """The one-click choice of Plaid's suggested category (never a Fund). Moving
     a charge out of a Fund can take it past its target: asked as in `choose_category`."""
     with db.transaction(conn):
-        confirm = _checked_funds(conn, {plaid_id: None}, None, past_target)
+        confirm = _checked_funds(conn, {plaid_id: None}, None, past_target, now)
         prior = _prior_state(conn, plaid_id)
-        categorization.use_suggestion(conn, plaid_id)
+        categorization.use_suggestion(conn, plaid_id, now)
         made = _record_single(conn, prior, now)
-        confirm(now)
+        confirm()
         return made
 
 
 def _checked_funds(conn: sqlite3.Connection, moves: dict[str, int | None], overspend_ok: bool | None,
-                   past_target: str | None) -> Callable[[datetime], None]:
+                   past_target: str | None, now: datetime) -> Callable[[], None]:
     """Ask the Funds module what moving these transactions ({plaid_id: category
     id, None when not a Fund}) would do. Raises funds.Overspend or
     funds.ChangePastTarget (overspend first) while the owner has not answered.
@@ -116,12 +117,12 @@ def _checked_funds(conn: sqlite3.Connection, moves: dict[str, int | None], overs
     moved out by "+ Add category" or the suggestion; #28's banner covers it).
     Returns what records the owner's answers; call it after making the change,
     in the same database transaction."""
-    proposed = funds.preview(conn, moves)
+    proposed = funds.preview(conn, moves, now)
     if proposed.overspent and overspend_ok is False:
         raise funds.Overspend(proposed)
     past = funds.check_past_target(proposed, past_target)
 
-    def confirm(now: datetime) -> None:
+    def confirm() -> None:
         if overspend_ok:
             funds.confirm_overspends(conn, proposed, now)
         funds.answer_past_target(conn, past, past_target, now)
@@ -155,31 +156,34 @@ def undo(conn: sqlite3.Connection, change_id: int, now: datetime) -> int:
                 if (tx["category_id"], tx["category_set_individually"]) != made:
                     skipped += 1
                     continue
-                conn.execute("UPDATE transactions SET category_id = ?, category_set_individually = ? "
-                             "WHERE plaid_id = ?",
-                             (prior["category_id"], prior["category_set_individually"], tx["plaid_id"]))
+                conn.execute("UPDATE transactions SET category_id = ?, category_set_individually = ?, "
+                             "fund_assigned_at = ? WHERE plaid_id = ?",
+                             (prior["category_id"], prior["category_set_individually"],
+                              prior["fund_assigned_at"], tx["plaid_id"]))
         if change["kind"] == BULK:
-            _undo_saved_categorization(conn, change)
+            _undo_saved_categorization(conn, change, now)
         conn.execute("UPDATE changes SET undone_at = ? WHERE id = ?", (_iso(now), change_id))
     return skipped
 
 
-def _undo_saved_categorization(conn: sqlite3.Connection, change: sqlite3.Row) -> None:
+def _undo_saved_categorization(conn: sqlite3.Connection, change: sqlite3.Row, now: datetime) -> None:
     """Put the key's saved categorization back as it was, unless a later change
-    replaced it, and revert what it categorized during later syncs."""
+    replaced it, and revert what it categorized during later syncs (they get the
+    earlier saved category `now`: they were never in it before)."""
     key, category_id = change["matching_key"], change["category_id"]
     previous = None if change["created_saved_categorization"] else change["previous_saved_category_id"]
     # Transactions with the key that the saved categorization categorized after
     # the change: not set individually, still in its category, and not part of
     # the change itself.
-    conn.execute(
+    synced_since = conn.execute(
         """
-        UPDATE transactions SET category_id = ?
+        SELECT plaid_id FROM transactions
         WHERE matching_key = ? AND category_set_individually = 0 AND category_id = ?
           AND plaid_id NOT IN (SELECT plaid_id FROM change_prior_states WHERE change_id = ?)
           AND (pending_plaid_id IS NULL
                OR pending_plaid_id NOT IN (SELECT plaid_id FROM change_prior_states WHERE change_id = ?))
-        """, (previous, key, category_id, change["id"], change["id"]))
+        """, (key, category_id, change["id"], change["id"])).fetchall()
+    categorization.set_categories(conn, [(r["plaid_id"], previous) for r in synced_since], now)
     if previous is None:
         conn.execute("DELETE FROM saved_categorizations WHERE matching_key = ? AND category_id = ?",
                      (key, category_id))
@@ -208,11 +212,11 @@ def recent_changes(conn: sqlite3.Connection, limit: int = 20) -> list[Change]:
 
 def _prior_state(conn: sqlite3.Connection, plaid_id: str) -> PriorState:
     """A transaction's category now, read before a single change."""
-    tx = conn.execute("SELECT category_id, category_set_individually FROM transactions WHERE plaid_id = ?",
-                      (plaid_id,)).fetchone()
+    tx = conn.execute("SELECT category_id, category_set_individually, fund_assigned_at FROM transactions"
+                      " WHERE plaid_id = ?", (plaid_id,)).fetchone()
     if not tx:
         raise NotFound(f"no transaction {plaid_id}")
-    return PriorState(plaid_id, tx["category_id"], bool(tx["category_set_individually"]))
+    return PriorState(plaid_id, tx["category_id"], bool(tx["category_set_individually"]), tx["fund_assigned_at"])
 
 
 def _record_single(conn: sqlite3.Connection, prior: PriorState, now: datetime) -> Made:
@@ -241,9 +245,10 @@ def _record_bulk(conn: sqlite3.Connection, plaid_id: str, change: BulkChange, no
 
 def _record_prior_states(conn: sqlite3.Connection, change_id: int, states: list[PriorState]) -> None:
     conn.executemany(
-        "INSERT INTO change_prior_states (change_id, plaid_id, category_id, category_set_individually) "
-        "VALUES (?, ?, ?, ?)",
-        [(change_id, s.plaid_id, s.category_id, int(s.category_set_individually)) for s in states])
+        "INSERT INTO change_prior_states (change_id, plaid_id, category_id, category_set_individually, "
+        "fund_assigned_at) VALUES (?, ?, ?, ?, ?)",
+        [(change_id, s.plaid_id, s.category_id, int(s.category_set_individually), s.fund_assigned_at)
+         for s in states])
 
 
 def _iso(moment: datetime) -> str:

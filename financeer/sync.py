@@ -108,7 +108,8 @@ def _take_over_existing_rows(conn: sqlite3.Connection, added: list[PlaidTransact
 
 def _upsert(conn: sqlite3.Connection, tx: PlaidTransaction, now: datetime) -> None:
     """Insert or update by Plaid id. Only Plaid's fields change on update.
-    A new row records when the app first saw it (seen_at: where the Funds walk places it)."""
+    A new row records when the app first saw it (seen_at: the Funds walk places
+    it no later than that, nor earlier than when it was put in its Fund)."""
     plaid_fields = {
         "plaid_id": tx.plaid_id,
         "date": tx.date,
@@ -135,19 +136,21 @@ def _upsert(conn: sqlite3.Connection, tx: PlaidTransaction, now: datetime) -> No
     if tx.pending_plaid_id:
         _carry_over_from_pending(conn, posted_id=tx.plaid_id, pending_id=tx.pending_plaid_id)
     # Still no category: a saved categorization for its matching key gives it one.
-    categorization.apply_saved_categorization(conn, tx.plaid_id)
+    categorization.apply_saved_categorization(conn, tx.plaid_id, now)
 
 
 def _carry_over_from_pending(conn: sqlite3.Connection, posted_id: str, pending_id: str) -> None:
-    """Give the posted transaction the owner fields of the pending one it replaces,
-    and the moment the pending one was first seen (so it keeps its place in a Fund's history)."""
+    """Give the posted transaction the owner fields of the pending one it replaces
+    (with when it was put in its Fund), and the moment the pending one was first
+    seen: it keeps its place in a Fund's history."""
     conn.execute(
         """
         UPDATE transactions
         SET category_id = pending.category_id,
             category_set_individually = pending.category_set_individually,
+            fund_assigned_at = pending.fund_assigned_at,
             note = pending.note
-        FROM (SELECT category_id, category_set_individually, note
+        FROM (SELECT category_id, category_set_individually, fund_assigned_at, note
               FROM transactions WHERE plaid_id = ?) AS pending
         WHERE plaid_id = ? AND transactions.category_id IS NULL AND transactions.note = ''
         """,

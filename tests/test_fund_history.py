@@ -52,9 +52,10 @@ def test_history_lists_contributions_withdrawals_and_transactions_newest_first(c
     categorize(client, "oil", "Car")
     categorize(client, "refund", "Car")
 
+    # Each counts in the Fund from when it was put there (Nov 21), not from its bank date.
     assert history(client, car) == [
-        {"date": "Nov 20", "what": "Jiffy Lube", "amount": "+$15.00"},
-        {"date": "Nov 18", "what": "Jiffy Lube", "amount": "-$40.00"},
+        {"date": "Nov 21", "what": "Jiffy Lube", "amount": "+$15.00"},
+        {"date": "Nov 21", "what": "Jiffy Lube", "amount": "-$40.00"},
         {"date": "Nov 3", "what": "Withdrawal", "amount": "-$50.00"},
         {"date": "Oct 12", "what": "Contribution", "amount": "+$300.00"},
         {"date": "Sep 20", "what": "Starting amount", "amount": "+$200.00"},
@@ -71,7 +72,7 @@ def test_an_overspend_says_how_much_came_out_of_available(client, fake_plaid, cl
     categorize(client, "repair", "Car", ok=True)
 
     assert history(client, car) == [
-        {"date": "Sep 25", "what": "Firestone Auto Care", "amount": "-$800.00"},
+        {"date": "Sep 26", "what": "Firestone Auto Care", "amount": "-$800.00"},  # put in Car on the 26th
         {"date": "", "what": "↳ Car only had $500.00, so $300.00 came out of Available"},
         {"date": "Sep 20", "what": "Starting amount", "amount": "+$500.00"},
     ]
@@ -113,7 +114,7 @@ def test_target_changes_and_pending_charges_are_listed(client, fake_plaid, clock
     lines = history(client, car)
 
     assert lines[:2] == [
-        {"date": "Oct 6", "what": "DISCOUNT TIRE", "pending": "pending", "amount": "-$25.00"},
+        {"date": "Oct 7", "what": "DISCOUNT TIRE", "pending": "pending", "amount": "-$25.00"},  # put in Car Oct 7
         {"date": "Oct 5", "what": "Target changed to $500.00: $100.00 went back to Available", "amount": "-$100.00"},
     ]
 
