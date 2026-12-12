@@ -30,6 +30,19 @@
       <div class="form-text">Added on the 1st of each month, never past the target.</div>
     </div>
     <div class="text-danger small mt-2" role="alert" data-field="error">{{ dialog.error or '' }}</div>
+    <hr>
+    <div class="d-flex justify-content-between align-items-center gap-3" data-row="fund-archive">
+      <div class="small text-muted" data-field="archive-note">Done with this fund? Its {{ f.balance_cents | dollars }} goes back to Available.</div>
+      <div class="d-flex gap-2 flex-shrink-0">
+        {% if f.deletable %}
+        <button type="button" class="btn btn-sm btn-outline-danger" data-action="delete" data-arm="Really delete?"
+                title="No transactions use this fund" hx-post="/funds/{{ f.id }}/delete" hx-trigger="confirmed"
+                hx-target="#funds-list">Delete</button>
+        {% endif %}
+        <button type="button" class="btn btn-sm btn-outline-danger" data-action="archive"
+                hx-post="/funds/{{ f.id }}/archive" hx-target="#funds-list">Archive</button>
+      </div>
+    </div>
   </div>
   <div class="modal-footer">
     <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
