@@ -34,3 +34,14 @@ def test_each_page_renders_with_navigation_in_order(client, path, title):
     assert response.status_code == 200
     assert f">{title}</h1>" in response.text
     assert nav_labels(response.text) == ["Budget", "Transactions", "Funds", "Categories", "Settings"]
+
+
+@pytest.mark.parametrize("path", ["/static/app.js", "/static/app.css"])
+def test_static_files_are_revalidated_so_a_deploy_reaches_open_browsers(client, path):
+    # Without this a browser may keep running last deploy's app.js against the new pages.
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-cache"
+    # no-cache still lets the browser keep its copy: an unchanged file costs a 304.
+    again = client.get(path, headers={"If-None-Match": response.headers["etag"]})
+    assert again.status_code == 304
