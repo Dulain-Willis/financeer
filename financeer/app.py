@@ -16,7 +16,7 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
@@ -38,7 +38,17 @@ def connection_context(request: Request) -> dict:
         return {"connection": connection.status(conn, request.app.state.env_token)}
 
 
-templates = Jinja2Templates(directory=PACKAGE_DIR / "templates", context_processors=[connection_context])
+def notices_context(request: Request) -> dict:
+    """Every page gets the Funds notices, for the banners under the navbar
+    (_notices.html). Worked out only when a template asks, so fragments don't pay."""
+    def open_notices() -> list[funds.Notice]:
+        with closing(db.connect(request.app.state.db_path)) as conn:
+            return funds.notices(conn)
+    return {"open_notices": open_notices}
+
+
+templates = Jinja2Templates(directory=PACKAGE_DIR / "templates",
+                            context_processors=[connection_context, notices_context])
 
 
 class LinkTokenRequest(BaseModel):
@@ -525,6 +535,28 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                 request, "_funds_list.html",
                 {"funds": funds.funds(conn), "balances": funds.balances(conn)},
                 headers={"HX-Trigger": json.dumps({"showToast": {"message": message, "brief": True}})})
+
+    # The banners under the navbar (base.html includes _notices.html in #notices).
+    @app.get("/notices", response_class=HTMLResponse)
+    def notices_banners(request: Request):
+        """The banners alone: #notices reloads them after every change that shows a toast."""
+        return templates.TemplateResponse(request, "_notices.html", {})
+
+    @app.post("/notices")
+    def answer_notice(request: Request, kind: str = Form(""), key: str = Form(""), answer: str = Form("")):
+        """A banner's button. HTMX gets the banners as they are now (and a toast);
+        a plain form post goes back to the page it came from."""
+        with closing(db.connect(db_path)) as conn:
+            try:
+                message, status = funds.answer_notice(conn, kind, key, answer, clock()), 200
+            except funds.NoticeChanged as error:
+                message, status = str(error), 422
+        if not is_htmx(request):
+            referer = urlparse(request.headers.get("Referer", ""))
+            back = (referer.path or "/") + (f"?{referer.query}" if referer.query else "")
+            return RedirectResponse(back, status_code=303)
+        return templates.TemplateResponse(request, "_notices.html", {}, status_code=status, headers={
+            "HX-Trigger": json.dumps({"showToast": {"message": message}})})
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request, synced: int | None = None):
