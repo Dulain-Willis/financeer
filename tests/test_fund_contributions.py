@@ -6,6 +6,7 @@ Current fund balance, and each Current fund balance comes from the Fund's histor
 import json
 
 from tests.html import row, rows
+from tests.conftest import both_funds_layouts  # noqa: F401  (every test runs in both Funds layouts)
 
 HX = {"HX-Request": "true"}
 

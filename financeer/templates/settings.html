@@ -1,5 +1,24 @@
 {% extends "base.html" %}
-{% block title %}Settings{% endblock %}
+{% block title %}Settings<div class="card mt-3" style="max-width: 720px" data-row="funds-layout">
+  <div class="card-header fw-semibold">Funds</div>
+  <div class="card-body">
+    {# Saves on change (HTMX + toast); the Save button is for a browser without JavaScript. #}
+    <form method="post" action="/settings/funds-layout" hx-post="/settings/funds-layout" hx-trigger="change"
+          hx-swap="none" class="d-flex align-items-center gap-3 flex-wrap">
+      <span id="funds-layout-label">Funds layout</span>
+      <div class="btn-group" role="group" aria-labelledby="funds-layout-label">
+        {% for value, label in [("table", "Table"), ("cards", "Cards")] %}
+        <input type="radio" class="btn-check" name="layout" value="{{ value }}" id="funds-layout-{{ value }}"
+               autocomplete="off"{% if funds_layout == value %} checked data-field="layout"{% endif %}>
+        <label class="btn btn-outline-primary" for="funds-layout-{{ value }}">{{ label }}</label>
+        {% endfor %}
+      </div>
+      <noscript><button type="submit" class="btn btn-sm btn-primary">Save</button></noscript>
+    </form>
+    <div class="form-text mt-2">How the Funds page and the Funds section of the Budget page show your funds.</div>
+  </div>
+</div>
+{% endblock %}
 {% block content %}
 <h1 class="h4 mb-3">Settings</h1>
 <div class="card" style="max-width: 720px">
@@ -81,6 +100,25 @@
       If you already have a Plaid access token, put it in PLAID_ACCESS_TOKEN instead.</div>
     <div class="text-danger small mt-2" data-connect-error></div>
     {% endif %}
+  </div>
+</div>
+<div class="card mt-3" style="max-width: 720px" data-row="funds-layout">
+  <div class="card-header fw-semibold">Funds</div>
+  <div class="card-body">
+    {# Saves on change (HTMX + toast); the Save button is for a browser without JavaScript. #}
+    <form method="post" action="/settings/funds-layout" hx-post="/settings/funds-layout" hx-trigger="change"
+          hx-swap="none" class="d-flex align-items-center gap-3 flex-wrap">
+      <span id="funds-layout-label">Funds layout</span>
+      <div class="btn-group" role="group" aria-labelledby="funds-layout-label">
+        {% for value, label in [("table", "Table"), ("cards", "Cards")] %}
+        <input type="radio" class="btn-check" name="layout" value="{{ value }}" id="funds-layout-{{ value }}"
+               autocomplete="off"{% if funds_layout == value %} checked data-field="layout"{% endif %}>
+        <label class="btn btn-outline-primary" for="funds-layout-{{ value }}">{{ label }}</label>
+        {% endfor %}
+      </div>
+      <noscript><button type="submit" class="btn btn-sm btn-primary">Save</button></noscript>
+    </form>
+    <div class="form-text mt-2">How the Funds page and the Funds section of the Budget page show your funds.</div>
   </div>
 </div>
 {% endblock %}

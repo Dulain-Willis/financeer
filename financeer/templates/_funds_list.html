@@ -1,4 +1,33 @@
-{# The Funds table (the mockups' default layout). #}
+{# The active Funds as a table (the default) or as cards (the Funds layout setting), then the
+   archived ones. Both layouts share the pieces below, so they show and do the same things. #}
+{% macro toward_target(f) -%}
+<div class="progress fund" role="progressbar" aria-label="Toward target" aria-valuenow="{{ f.percent }}"
+     aria-valuemin="0" aria-valuemax="100">
+  <div class="progress-bar {{ 'bar-full' if f.full else 'bar-fund' }}" style="width:{{ f.percent }}%"></div>
+</div>
+{%- endmacro %}
+{% macro monthly(f) -%}
+{%- if not f.monthly_cents %}<span class="text-muted">No monthly contribution</span>
+{%- elif f.full %}<span class="text-muted">+{{ f.monthly_cents | dollars }} on the 1st &middot; paused, target reached</span>
+{%- else %}+{{ f.monthly_cents | dollars }} on the 1st{% endif -%}
+{%- endmacro %}
+{% macro actions(f) -%}
+<button type="button" class="btn btn-outline-primary btn-sm" data-action="contribute"
+        hx-get="/funds/{{ f.id }}/contribute" hx-target="#fund-dialog .modal-content">Contribute</button>
+<button type="button" class="btn btn-outline-secondary btn-sm" data-action="withdraw"
+        hx-get="/funds/{{ f.id }}/withdraw" hx-target="#fund-dialog .modal-content"
+        {%- if not f.balance_cents %} disabled{% endif %}>Withdraw</button>
+<div class="dropdown d-inline-block">
+  <button type="button" class="btn btn-link btn-sm text-dark" data-bs-toggle="dropdown" aria-expanded="false"
+          aria-label="More for {{ f.name }}" data-action="menu"><i class="bi bi-three-dots" aria-hidden="true"></i></button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item" data-action="history"
+                hx-get="/funds/{{ f.id }}/history" hx-target="#fund-dialog .modal-content">History</button></li>
+    <li><button type="button" class="dropdown-item" data-action="settings"
+                hx-get="/funds/{{ f.id }}/settings" hx-target="#fund-dialog .modal-content">Settings</button></li>
+  </ul>
+</div>
+{%- endmacro %}
 {% if not funds and not archived %}
 {% from "_empty_state.html" import empty_state %}
 {{ empty_state("bi-piggy-bank", "No funds yet",
@@ -10,7 +39,24 @@
   {{- funds | sum(attribute="balance_cents") | dollars }} set aside in {{ funds | length }} fund{{ "" if funds | length == 1 else "s" }}
   {%- if balances %} &middot; <span class="{{ 'text-danger' if balances.available_cents < 0 }}">{{ balances.available_cents | dollars }} Available</span>{% endif -%}
 </span></p>
-<div class="card">
+{% if funds_layout == "cards" %}
+<div class="row g-3" data-layout="funds-list-cards">
+  {% for f in funds %}
+  <div class="col-md-6 col-xl-3">
+    <div class="card fund-card h-100" data-row="fund-{{ f.id }}"><div class="card-body d-flex flex-column">
+      <div class="d-flex justify-content-between align-items-start gap-2"><b data-field="name">{{ f.name }}</b>
+        {%- if f.full %}<span class="badge text-bg-success" data-field="full">Full</span>{% endif %}</div>
+      <div class="bal amount mt-2" data-field="balance">{{ f.balance_cents | dollars }}</div>
+      <div class="small text-muted mb-2">of <span data-field="target">{{ f.target_cents | dollars }}</span> target</div>
+      {{ toward_target(f) }}
+      <div class="small mt-2 mb-3" data-field="monthly">{{ monthly(f) }}</div>
+      <div class="mt-auto d-flex gap-2 align-items-center">{{ actions(f) }}</div>
+    </div></div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card" data-layout="funds-list-table">
   <table class="table mb-0 align-middle">
     <thead><tr><th>Fund</th><th style="width:28%">Toward target</th><th class="text-end">Balance</th>
       <th class="text-end">Target</th><th>Monthly</th><th></th></tr></thead>
@@ -18,41 +64,17 @@
       {% for f in funds %}
       <tr data-row="fund-{{ f.id }}">
         <td><b data-field="name">{{ f.name }}</b>{% if f.full %} <span class="badge text-bg-success" data-field="full">Full</span>{% endif %}</td>
-        <td>
-          <div class="progress fund" role="progressbar" aria-label="Toward target" aria-valuenow="{{ f.percent }}"
-               aria-valuemin="0" aria-valuemax="100">
-            <div class="progress-bar {{ 'bar-full' if f.full else 'bar-fund' }}" style="width:{{ f.percent }}%"></div>
-          </div>
-        </td>
+        <td>{{ toward_target(f) }}</td>
         <td class="text-end amount fw-bold" data-field="balance">{{ f.balance_cents | dollars }}</td>
         <td class="text-end amount" data-field="target">{{ f.target_cents | dollars }}</td>
-        <td class="small" data-field="monthly">
-          {%- if not f.monthly_cents %}<span class="text-muted">No monthly contribution</span>
-          {%- elif f.full %}<span class="text-muted">+{{ f.monthly_cents | dollars }} on the 1st &middot; paused, target reached</span>
-          {%- else %}+{{ f.monthly_cents | dollars }} on the 1st{% endif -%}
-        </td>
-        <td class="text-end text-nowrap"><div class="d-inline-flex gap-2 align-items-center">
-          <button type="button" class="btn btn-outline-primary btn-sm" data-action="contribute"
-                  hx-get="/funds/{{ f.id }}/contribute" hx-target="#fund-dialog .modal-content">Contribute</button>
-          <button type="button" class="btn btn-outline-secondary btn-sm" data-action="withdraw"
-                  hx-get="/funds/{{ f.id }}/withdraw" hx-target="#fund-dialog .modal-content"
-                  {%- if not f.balance_cents %} disabled{% endif %}>Withdraw</button>
-          <div class="dropdown d-inline-block">
-            <button type="button" class="btn btn-link btn-sm text-dark" data-bs-toggle="dropdown" aria-expanded="false"
-                    aria-label="More for {{ f.name }}" data-action="menu"><i class="bi bi-three-dots" aria-hidden="true"></i></button>
-            <ul class="dropdown-menu dropdown-menu-end">
-              <li><button type="button" class="dropdown-item" data-action="history"
-                          hx-get="/funds/{{ f.id }}/history" hx-target="#fund-dialog .modal-content">History</button></li>
-              <li><button type="button" class="dropdown-item" data-action="settings"
-                          hx-get="/funds/{{ f.id }}/settings" hx-target="#fund-dialog .modal-content">Settings</button></li>
-            </ul>
-          </div>
-        </div></td>
+        <td class="small" data-field="monthly">{{ monthly(f) }}</td>
+        <td class="text-end text-nowrap"><div class="d-inline-flex gap-2 align-items-center">{{ actions(f) }}</div></td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
+{% endif %}
 {% endif %}
 {% if archived %}
 {# Archived Funds hold $0; Restore brings one back at $0 with its settings. #}

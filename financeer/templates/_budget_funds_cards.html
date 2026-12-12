@@ -1,0 +1,38 @@
+{# The Budget page's Funds section as cards (Settings: Funds layout = Cards): the same
+   funds.FundMonth rows and fields as _budget_funds_table.html; `past_month` picks the end label. #}
+{% from "_budget_funds_table.html" import signed %}
+<div class="row g-3" data-layout="budget-funds-cards">
+  {% for f in fund_months %}
+  <div class="col-md-6 col-xl-3">
+    <div class="card h-100{% if f.overspent_cents %} border-warning{% endif %}" data-row="month-fund-{{ f.id }}"><div class="card-body">
+      <div class="d-flex justify-content-between align-items-start gap-2">
+        <div><b data-field="name">{{ f.name }}</b>
+          {%- if f.archived %} <span class="text-muted small">(archived)</span>{% endif %}
+          {%- if f.overspent_cents %} <span class="badge text-bg-warning" data-field="badge">overspent</span>{% endif %}
+          {%- if f.full %} <span class="badge text-bg-success" data-field="full">Full</span>{% endif %}</div>
+        <div class="text-end"><div class="amount fw-bold" data-field="end">{{ f.end_cents | dollars }}</div>
+          <div class="small text-muted" data-field="end-label">{{ "End of month" if past_month else "Now" }}</div></div>
+      </div>
+      <div class="my-2">
+        <div class="progress fund" role="progressbar" aria-label="Toward target" aria-valuenow="{{ f.percent }}"
+             aria-valuemin="0" aria-valuemax="100">
+          <div class="progress-bar {{ 'bar-full' if f.full else 'bar-fund' }}" style="width:{{ f.percent }}%"></div>
+        </div>
+        <div class="small text-muted text-end" data-field="target">of {{ f.target_cents | dollars }}</div>
+      </div>
+      <div class="small">
+        {%- if not f.added_cents and not f.spent_cents %}<span class="text-muted">No activity this month</span>
+        {%- else %}
+        {%- if f.added_cents %}<span class="{{ 'text-success' if f.added_cents > 0 }}"><span data-field="added">{{ signed(f.added_cents, true) }}</span> added</span>{% endif %}
+        {%- if f.added_cents and f.spent_cents %} &middot; {% endif %}
+        {%- if f.spent_cents %}<span data-field="spent">{{ signed(f.spent_cents, false) }}</span> spent{% endif %}
+        {%- endif %}</div>
+      {%- if f.overspent_cents %}
+      <div class="small text-warning-emphasis mt-1" data-field="overspent"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+        {{ f.overspent_cents | dollars }} more than the fund had came out of Available</div>
+      {%- endif %}
+      <div class="small text-muted mt-1">Start of month <span data-field="start">{{ f.start_cents | dollars }}</span></div>
+    </div></div>
+  </div>
+  {% endfor %}
+</div>
