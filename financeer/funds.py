@@ -16,7 +16,9 @@ Its interface, as the spec grows it:
   every Fund it touches: below $0 or past its target, and by how much),
   `Overspend` and `confirm_overspends` (#27), `check_past_target` and
   `answer_past_target` (#29);
-- notices: `notices` (the open banners), `answer_notice` and `answer_moves_money`;
+- notices: `notices` (the open banners), `answer_notice` and `answer_moves_money`,
+  and for "Available is negative" `cover_choices`, `cover_preview`, `cover` and
+  `watch_available`;
 - commands: `create`, `contribute`, `withdraw`, `undo`, `change_settings`
   (with `target_preview` for its warning), `archive`, `restore`, `delete`
   (with `archived_funds` for the Archived section). Each validates what the owner
@@ -1003,10 +1005,100 @@ def _answer_target(conn: sqlite3.Connection, notice: Notice, answer: str, now: d
             " stays in Available.")
 
 
-# Banner order (the mockup's): short on the 1st, Available negative (#31),
-# over a target, overspent.
+# "Available is negative": Available is below $0 (money set aside in funds was
+# spent). "Cover from a fund" opens the cover dialog (`cover`); "Leave it"
+# hides the banner for this dip: a negative_available_left row, deleted by
+# `watch_available` as soon as Available is seen at or above $0, so a later
+# dip shows the banner again. The app never changes a Fund on its own.
+NEGATIVE = "negative"
+COVER = "cover"
+LEAVE = "leave"
+
+
+def watch_available(conn: sqlite3.Connection) -> None:
+    """Forget a "Leave it" once Available is at or above $0 (each banner check,
+    and the daily jobs' every-minute check, so a dip between visits still counts)."""
+    free = available(conn)
+    # Write only when there is something to forget: this runs on every page and every minute.
+    if free is not None and free >= 0 and conn.execute("SELECT 1 FROM negative_available_left").fetchone():
+        with db.transaction(conn):
+            conn.execute("DELETE FROM negative_available_left")
+
+
+def _negative_notices(conn: sqlite3.Connection) -> list[Notice]:
+    watch_available(conn)
+    free = available(conn)
+    if free is None or free >= 0 or conn.execute("SELECT 1 FROM negative_available_left").fetchone():
+        return []
+    return [Notice(NEGATIVE, str(free), "danger", "bi-exclamation-octagon", f"Available is {money.unsigned(free)}.",
+                   f"You have spent {money.unsigned(-free)} that was set aside in funds.",
+                   (NoticeAnswer(COVER, "Cover from a fund", "btn-danger", dialog_url="/funds/cover"),
+                    NoticeAnswer(LEAVE, "Leave it", "btn-outline-danger")))]
+
+
+def _leave_negative(conn: sqlite3.Connection, notice: Notice, answer: str, now: datetime) -> str:
+    _leave_dip(conn, int(notice.key), now)
+    return f"Left Available at {money.unsigned(int(notice.key))}."
+
+
+def _leave_dip(conn: sqlite3.Connection, available_cents: int, now: datetime) -> None:
+    conn.execute("INSERT OR REPLACE INTO negative_available_left (id, available_cents, at) VALUES (1, ?, ?)",
+                 (available_cents, now.isoformat(timespec="microseconds")))
+
+
+@dataclass(frozen=True)
+class Cover:
+    """The cover dialog: Available now and each Fund that has money to withdraw."""
+    available_cents: int
+    funds: list[Fund]
+
+
+def cover_choices(conn: sqlite3.Connection) -> Cover:
+    """What the cover dialog offers. Raises FundError before a Checking balance is known."""
+    free = available(conn)
+    if free is None:
+        raise FundError("Available isn't known yet: refresh to read your Checking balance first.")
+    return Cover(free, [f for f in funds(conn) if f.balance_cents > 0])
+
+
+def cover_preview(conn: sqlite3.Connection, amounts: Mapping[int, str]) -> int:
+    """Available after withdrawing `amounts` (Fund id -> as typed); amounts not yet valid count as $0."""
+    total = 0
+    for text in amounts.values():
+        try:
+            total += _amount(text, "") or 0
+        except FundError:
+            pass
+    return (available(conn) or 0) + total
+
+
+def cover(conn: sqlite3.Connection, amounts: Mapping[int, str], now: datetime) -> str:
+    """"Cover from a fund": a Fund withdrawal from each Fund given an amount
+    (Fund id -> as typed; empty means none), all or nothing. If Available is
+    still below $0 afterwards, the owner has dealt with this dip: its banner
+    stays hidden as with "Leave it". Returns the toast's message. Raises FundError."""
+    with db.transaction(conn):
+        wanted = {fund_id: _amount(text, "Enter an amount, like 50.") for fund_id, text in amounts.items()}
+        wanted = {fund_id: cents for fund_id, cents in wanted.items() if cents}
+        if not wanted:
+            raise FundError("Enter how much to take from at least one fund.")
+        for fund_id, cents in wanted.items():
+            source = fund(conn, fund_id)
+            if cents > source.balance_cents:
+                raise FundError(f"{source.name} only has {money.unsigned(source.balance_cents)}.")
+        for fund_id, cents in wanted.items():
+            _record(conn, fund_id, WITHDRAWAL, cents, now)
+        free = available(conn)
+        if free is not None and free < 0:
+            _leave_dip(conn, free, now)
+    return f"Withdrew {money.unsigned(sum(wanted.values()))} into Available."
+
+
+# Banner order (the mockup's): short on the 1st, Available negative, over a
+# target, overspent.
 _NOTICE_KINDS: dict[str, _NoticeKind] = {
     SHORT: _NoticeKind(_short_notices, _answer_short, takes_fields=True),
+    NEGATIVE: _NoticeKind(_negative_notices, _leave_negative),
     OVER_TARGET: _NoticeKind(_target_notices, _answer_target, moves_money=frozenset({RAISE})),
     OVERSPENT: _NoticeKind(_overspent_notices, _acknowledge_overspent),
 }
