@@ -218,20 +218,30 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
         return templates.TemplateResponse(request, "_scope_step.html", {"step": step})
 
     def past_target_question(request: Request, question: funds.ChangePastTarget) -> Response:
-        """A category change would take Funds past their targets: the over-target
-        question (static/app.js shows it, then posts the change again with the answer)."""
+        """A category change would take Funds past their targets: 409 with the
+        over-target question (header Fund-Question: past-target); static/app.js
+        shows it and posts the change again with past_target=fit or raise."""
         return templates.TemplateResponse(request, "_past_target_change.html", {"question": question},
-                                          headers={"X-Question": "past-target"})
+                                          status_code=409, headers={"Fund-Question": "past-target"})
 
     @app.post("/transactions/{plaid_id}/category")
     def choose_category(request: Request, plaid_id: str, category_id: int = Form(),
-                        scope: str = Form(categorization.ONE), past_target: str = Form(""),
-                        month: str | None = None, needs: bool = False):
+                        scope: str = Form(categorization.ONE), overspend: str = Form(""),
+                        past_target: str = Form(""), month: str | None = None, needs: bool = False):
         """Pick a category in a transaction's dropdown, for just this one or for all like it.
-        `past_target` answers the over-target question (funds.FIT or funds.RAISE)."""
+        A change that would take a Fund below $0 first answers 409 with the overspend
+        popup (header Fund-Question: overspend); its OK posts again with overspend=ok.
+        One that would take a Fund past its target answers 409 with the over-target
+        question (Fund-Question: past-target); its answer posts again with past_target."""
         with closing(db.connect(db_path)) as conn:
             try:
-                made = change_history.choose_category(conn, plaid_id, category_id, scope, clock(), past_target)
+                made = change_history.choose_category(conn, plaid_id, category_id, scope, clock(),
+                                                      overspend_ok=overspend == "ok", past_target=past_target)
+            except funds.Overspend as question:
+                return templates.TemplateResponse(
+                    request, "_fund_overspend.html",
+                    {"preview": question.preview, "category_name": categorization.category(conn, category_id).name},
+                    status_code=409, headers={"Fund-Question": "overspend"})
             except funds.ChangePastTarget as question:
                 return past_target_question(request, question)
             return transactions_changed(request, conn, month, needs, change_message(made), made.change_id)
@@ -418,7 +428,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
 
         A contribution past its Fund target answers the over-target question the same way, with 200.
 
-        `dialog` is {"kind": "new" | "contribute" | "withdraw", "error", "typed", "fund", "question"}."""
+        `dialog` is {"kind": "new" | "contribute" | "withdraw" | "settings", "error", "typed", "fund", "question"}."""
         dialog = dialog or {}
         context = {"section": "funds", "funds": funds.funds(conn), "balances": funds.balances(conn),
                    "dialog": dialog, "error": dialog.get("error") if dialog.get("kind") == "new" else None,
@@ -427,7 +437,8 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             status = 422 if dialog.get("error") else 200
             if not is_htmx(request):
                 return templates.TemplateResponse(request, "funds.html", context, status_code=status)
-            fragment = "_new_fund_form.html" if dialog["kind"] == "new" else "_fund_move_form.html"
+            fragment = {"new": "_new_fund_form.html", "settings": "_fund_settings_form.html"}.get(
+                dialog["kind"], "_fund_move_form.html")
             return templates.TemplateResponse(request, fragment, context, status_code=status)
         if toast:
             # A dialog's form posted: the new list goes in its place on the page.
@@ -454,6 +465,44 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
             if not is_htmx(request):
                 return RedirectResponse("/funds", status_code=303)
             return funds_page(request, conn, toast={"message": f"Created {' '.join(name.split())}."})
+
+    # Settings (in each Fund's menu): its dialog, loaded into #fund-dialog, and its form.
+    # Before the Contribute/Withdraw routes, whose /funds/{id}/{kind} would match it too.
+    @app.get("/funds/{fund_id}/settings", response_class=HTMLResponse)
+    def fund_settings_dialog(request: Request, fund_id: int):
+        with closing(db.connect(db_path)) as conn:
+            return templates.TemplateResponse(request, "_fund_settings_form.html",
+                                              {"dialog": {"kind": "settings", "fund": funds.fund(conn, fund_id)}})
+
+    @app.post("/funds/{fund_id}/settings/hint", response_class=HTMLResponse)
+    def fund_settings_hint(request: Request, fund_id: int, target: str = Form("")):
+        """The warning under the target while it is typed: what saving would send back to Available."""
+        with closing(db.connect(db_path)) as conn:
+            return templates.TemplateResponse(request, "_fund_target_hint.html",
+                                              {"back_cents": funds.target_preview(conn, fund_id, target)})
+
+    @app.post("/funds/{fund_id}/settings")
+    def fund_settings(request: Request, fund_id: int, name: str = Form(""), target: str = Form(""),
+                      monthly: str = Form("")):
+        with closing(db.connect(db_path)) as conn:
+            try:
+                message = funds.change_settings(conn, fund_id, name, target, monthly, clock())
+            except CategoryError as error:  # a FundError, or the name is taken
+                return funds_page(request, conn, {
+                    "kind": "settings", "error": str(error), "fund": funds.fund(conn, fund_id),
+                    "typed": {"name": name, "target": target, "monthly": monthly},
+                    "back_cents": funds.target_preview(conn, fund_id, target)})
+            if not is_htmx(request):
+                return RedirectResponse("/funds", status_code=303)
+            return funds_page(request, conn, toast={"message": message})
+
+    # History (in each Fund's menu): read-only, loaded into #fund-dialog. Before /funds/{id}/{kind} too.
+    @app.get("/funds/{fund_id}/history", response_class=HTMLResponse)
+    def fund_history(request: Request, fund_id: int):
+        with closing(db.connect(db_path)) as conn:
+            return templates.TemplateResponse(request, "_fund_history.html", {
+                "fund": funds.fund(conn, fund_id), "lines": funds.history(conn, fund_id, clock()),
+                "months": funds.HISTORY_MONTHS})
 
     # Contribute and Withdraw: their dialog (loaded into the page's #fund-dialog), and its form.
     fund_moves = {"contribute": funds.contribute, "withdraw": funds.withdraw}

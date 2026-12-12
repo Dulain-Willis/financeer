@@ -138,19 +138,20 @@ async function chooseCategory(transactionUrl, listQuery, fields) {
     if (!scope) return "";  // cancelled
   }
   var action = fields.category_id ? "/category?" : "/new-category?";
-  var post = function (answer) {
-    return fetch(transactionUrl + action + listQuery, {
+  var answers = {};
+  var response;
+  for (;;) {
+    response = await fetch(transactionUrl + action + listQuery, {
       method: "POST",
       headers: { "HX-Request": "true" },
-      body: new URLSearchParams(Object.assign({ scope: scope }, answer ? { past_target: answer } : {}, fields)),
+      body: new URLSearchParams(Object.assign({ scope: scope }, fields, answers)),
     });
-  };
-  var response = await post("");
-  if (response.ok && response.headers.get("X-Question") === "past-target") {
+    // A Funds popup first (e.g. the overspend popup): nothing has changed yet.
+    if (response.status !== 409 || !response.headers.get("Fund-Question")) break;
     closePopover();
-    var answer = await askQuestion(await response.text());
-    if (!answer) return "";  // cancelled: nothing changed
-    response = await post(answer);
+    var answer = await askFundQuestion(await response.text());
+    if (!answer) return "";  // cancelled: nothing changes
+    Object.assign(answers, answer);
   }
   if (!response.ok) {
     var why = (await response.text()) || "Something went wrong.";
@@ -191,11 +192,11 @@ function askScope(html) {
   });
 }
 
-// Shows a question the server asked before a change (the over-target question,
-// HTML with data-answer buttons) in #question-modal. Resolves to the clicked
-// button's data-answer, or null when cancelled.
-function askQuestion(html) {
-  var modalElement = document.getElementById("question-modal");
+// Shows a Funds popup (HTML from the server: the whole .modal-content) in
+// #fund-question-modal. Each `[data-answer]` button answers it with its
+// name=value. Resolves to {name: value}, or null when cancelled.
+function askFundQuestion(html) {
+  var modalElement = document.getElementById("fund-question-modal");
   var modal = bootstrap.Modal.getOrCreateInstance(modalElement);
   var content = modalElement.querySelector(".modal-content");
   content.innerHTML = html;
@@ -203,7 +204,8 @@ function askQuestion(html) {
     var answer = null;
     content.querySelectorAll("[data-answer]").forEach(function (button) {
       button.addEventListener("click", function () {
-        answer = button.dataset.answer;
+        answer = {};
+        answer[button.name] = button.value;
         modal.hide();
       });
     });
@@ -212,16 +214,16 @@ function askQuestion(html) {
   });
 }
 
-// htmx posts (the "Use <suggestion>" button) can be asked a question too: ask
+// htmx posts (the "Use <suggestion>" button) can get a Funds popup too: ask
 // it, then post again with the answer.
 document.addEventListener("htmx:beforeSwap", async function (event) {
   var xhr = event.detail.xhr;
-  if (xhr.getResponseHeader("X-Question") !== "past-target") return;
+  if (xhr.status !== 409 || !xhr.getResponseHeader("Fund-Question")) return;
   event.detail.shouldSwap = false;
+  event.detail.isError = false;
   var config = event.detail.requestConfig;
-  var answer = await askQuestion(xhr.responseText);
-  if (answer) htmx.ajax(config.verb.toUpperCase(), config.path,
-                        { target: event.detail.target, values: { past_target: answer } });
+  var answer = await askFundQuestion(xhr.responseText);
+  if (answer) htmx.ajax(config.verb.toUpperCase(), config.path, { target: event.detail.target, values: answer });
 });
 
 // ---- the category dropdown ------------------------------------------------------
@@ -408,7 +410,7 @@ document.addEventListener("click", function (event) {
   select.classList.remove("d-none");
 });
 
-// ---- Funds page: the New fund, Contribute and Withdraw dialogs ----------------
+// ---- Funds page: the New fund, Contribute, Withdraw and Settings dialogs ----------------
 
 // A fund was created, or money moved: close the dialogs and empty New fund for the next one.
 document.body.addEventListener("fundSaved", function () {
@@ -427,7 +429,7 @@ document.body.addEventListener("fundSaved", function () {
   if (dialog.hasAttribute("data-open")) bootstrap.Modal.getOrCreateInstance(dialog).show();  // a refused plain post
   dialog.addEventListener("shown.bs.modal", function () { document.getElementById("fund-name").focus(); });
 })();
-// Contribute / Withdraw: the row's button loads the dialog's content, then it opens.
+// Contribute / Withdraw / Settings / History: the row's button or menu loads the dialog's content, then it opens.
 (function () {
   var dialog = document.getElementById("fund-dialog");
   if (!dialog) return;
@@ -437,7 +439,8 @@ document.body.addEventListener("fundSaved", function () {
     if (event.detail.target.closest("#fund-dialog") && event.detail.requestConfig.verb === "get") modal.show();
   });
   dialog.addEventListener("shown.bs.modal", function () {
-    var amount = document.getElementById("fund-amount");  // the over-target question has none
-    if (amount) amount.select();
+    // The over-target question has no field; Settings starts on the name.
+    var first = document.getElementById("fund-amount") || document.getElementById("fund-settings-name");
+    if (first) first.select();
   });
 })();

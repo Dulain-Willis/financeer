@@ -1,11 +1,11 @@
-{# The over-target question before a category change (in #question-modal on the Transactions page):
+{# The over-target question before a category change (the content of #fund-question-modal, shown by static/app.js):
    a refund into a Fund, or a charge moved out of one, would take Funds past their targets.
-   static/app.js posts the change again with the button's data-answer as past_target. #}
+   Each answer posts the change again with past_target=fit or raise; Cancel changes nothing. #}
 {% set q = question %}
 {% set one = q.effects | length == 1 %}
 {% set e = q.effects[0] %}
 <div data-row="past-target-change">
-  <div class="modal-header"><h5 class="modal-title" id="question-modal-title" data-field="title">
+  <div class="modal-header"><h5 class="modal-title" id="fund-question-title" data-field="title">
   {% if one %}That would go past {{ e.name }}&rsquo;s target{% else %}That would go past {{ q.effects | length }} funds&rsquo; targets{% endif %}</h5>
   <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
   <div class="modal-body">
@@ -17,11 +17,11 @@
     </ul>
     {% endif %}
     <div class="d-grid gap-2">
-      <button type="button" class="btn btn-outline-primary" data-answer="fit" data-field="fit">
+      <button type="button" class="btn btn-outline-primary" data-answer name="past_target" value="fit" data-field="fit">
         {%- if one %}Keep {{ e.name }} at {{ e.target_cents | dollars }} (the other {{ e.past_target_cents | dollars }} stays in Available)
         {%- else %}Keep each at its target (the other {{ q.kept_out_cents | dollars }} stays in Available){% endif -%}
       </button>
-      <button type="button" class="btn btn-primary" data-answer="raise" data-field="raise">
+      <button type="button" class="btn btn-primary" data-answer name="past_target" value="raise" data-field="raise">
         {%- if one %}Raise target to {{ e.raised_target_cents | dollars }}{% else %}Raise the targets{% endif -%}
       </button>
     </div>

@@ -42,7 +42,7 @@ def choose(client, plaid_id: str, name: str, scope: str = "one", past_target: st
 
 def asked(response) -> dict:
     """The over-target question a category change answered with."""
-    assert response.status_code == 200 and response.headers.get("X-Question") == "past-target"
+    assert response.status_code == 409 and response.headers.get("Fund-Question") == "past-target"
     assert "HX-Trigger" not in response.headers
     return row(response.text, "past-target-change")
 
@@ -112,7 +112,7 @@ def test_a_refund_that_fits_is_not_asked_about(client, fake_plaid):
 
     response = choose(client, "refund", "Car")
 
-    assert "X-Question" not in response.headers
+    assert response.status_code == 200 and "Fund-Question" not in response.headers
     assert balance(client, "Car") == "$950.00"
 
 

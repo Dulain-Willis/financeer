@@ -10,21 +10,27 @@ what it returns; they never decide anything about a Fund themselves.
 
 Its interface, as the spec grows it:
 - reading: `funds` (each Fund with its Current fund balance), `fund`,
-  `in_funds`, `available`, `balances`; later per-month activity and the open
-  notices;
-- previews for popups: `preview` (what a category change would do to each
-  Fund: below $0, past its target), `check_past_target`, `answer_past_target`;
-- commands: `create`, `contribute`, `withdraw`, `undo`; later change settings,
-  archive, restore, delete and answer a notice. Each validates what the owner
+  `in_funds`, `available`, `balances`, `history` (a Fund's last six months);
+  later per-month activity and the open notices;
+- previews for popups: `preview` (what a proposed category change would do to
+  every Fund it touches: below $0 or past its target, and by how much),
+  `Overspend` and `confirm_overspends` (#27), `check_past_target` and
+  `answer_past_target` (#29);
+- commands: `create`, `contribute`, `withdraw`, `undo`, `change_settings`
+  (with `target_preview` for its warning); later archive, restore, delete
+  and answer a notice. Each validates what the owner
   typed and raises FundError, whose message is shown to the owner.
 
 The Current fund balance is never stored. It is derived by `_walk`, which
 replays every Fund's history in time order: the fund ledger (the fund_entries
 table) and, from ticket #26, the transactions in the Fund. See "The walk" below.
 """
+from __future__ import annotations
+
 import sqlite3
-from dataclasses import dataclass, field
-from datetime import datetime
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime
 
 from financeer import categorization, checking, db, money
 from financeer.categorization import FUND, CategoryError, NotFound
@@ -107,6 +113,7 @@ def funds(conn: sqlite3.Connection) -> list[Fund]:
     rows = conn.execute(
         "SELECT id, name, fund_monthly_cents FROM categories"
         " WHERE type = ? AND archived = 0 ORDER BY id", (FUND,)).fetchall()
+    # The target in effect comes from the walk too: a "raise the target" answer (#29) raises it.
     return [Fund(r["id"], r["name"], walked[r["id"]].target_cents, r["fund_monthly_cents"],
                  walked[r["id"]].balance_cents) for r in rows]
 
@@ -134,6 +141,68 @@ def available(conn: sqlite3.Connection) -> int | None:
     None until a Checking balance has been read."""
     split = balances(conn)
     return None if split is None else split.available_cents
+
+
+# ---- history ---------------------------------------------------------------------
+
+HISTORY_MONTHS = 6  # History shows this month and the five before it
+
+
+@dataclass(frozen=True)
+class HistoryLine:
+    """One line of a Fund's History."""
+    day: str  # ISO date it counted in the Fund
+    what: str
+    cents: int | None  # what it did to the Fund (signed); None: nothing (a target change, a note)
+    pending: bool = False  # a pending transaction
+    note: bool = False  # a note about the line above it (how much of an overspend came out of Available)
+
+
+def history(conn: sqlite3.Connection, fund_id: int, now: datetime) -> list[HistoryLine]:
+    """A Fund's last HISTORY_MONTHS months (from the 1st), newest first: Fund contributions,
+    Monthly fund contributions, Fund withdrawals, target changes and the transactions in it,
+    each overspend followed by a note saying how much came out of Available. Raises NotFound."""
+    name = fund(conn, fund_id).name
+    steps: list[_Step] = []
+    _walk(conn, steps=steps)
+    steps = [s for s in steps if s.event.fund_id == fund_id]
+    month = now.year * 12 + now.month - 1 - (HISTORY_MONTHS - 1)
+    since = f"{month // 12:04d}-{month % 12 + 1:02d}-01"
+    created = steps[0].event.at if steps else ""
+    first_target = next((s.event.seq for s in steps if s.event.kind == TARGET), None)
+    transactions = {r["id"]: r for r in conn.execute(
+        "SELECT t.id, t.pending, COALESCE(d.name, t.merchant_name, t.name) AS shown FROM transactions t"
+        " LEFT JOIN display_names d ON d.matching_key = t.matching_key WHERE t.category_id = ?", (fund_id,))}
+    lines = []
+    for step in steps:
+        event, day = step.event, step.event.at[:10]
+        if day < since or (event.kind == TARGET and event.seq == first_target):
+            continue
+        moved = step.balance_after_cents - step.balance_before_cents
+        if event.kind == TRANSACTION:
+            tx = transactions[event.seq]
+            lines.append(HistoryLine(day, tx["shown"], event.cents, bool(tx["pending"])))
+        elif event.kind == TARGET:
+            back = f": {money.unsigned(-moved)} went back to Available" if moved else ""
+            lines.append(HistoryLine(day, f"Target changed to {money.unsigned(event.cents)}{back}", moved or None))
+        elif event.kind == CONTRIBUTION and event.at == created:
+            lines.append(HistoryLine(day, "Starting amount", moved))
+        else:
+            lines.append(HistoryLine(day, _HISTORY_WHAT.get(event.kind, event.kind.capitalize()), moved))
+        if step.below_zero_cents:
+            lines.append(HistoryLine(day, f"{name} only had {money.unsigned(step.balance_before_cents)}, so "
+                                          f"{money.unsigned(step.below_zero_cents)} came out of Available", None, note=True))
+    # Newest first; a note stays under its line.
+    grouped = []
+    for line in lines:
+        if line.note:
+            grouped[-1].append(line)
+        else:
+            grouped.append([line])
+    return [line for group in reversed(grouped) for line in group]
+
+
+_HISTORY_WHAT = {CONTRIBUTION: "Contribution", MONTHLY: "Monthly contribution", WITHDRAWAL: "Withdrawal"}
 
 
 # ---- commands --------------------------------------------------------------------
@@ -210,6 +279,49 @@ def withdraw(conn: sqlite3.Connection, fund_id: int, amount: str, now: datetime)
     return Moved(entry_id, f"Withdrew {money.unsigned(cents)} from {source.name} into Available.")
 
 
+def change_settings(conn: sqlite3.Connection, fund_id: int, name: str, target: str, monthly: str,
+                    now: datetime) -> str:
+    """The Fund's Settings dialog: its name, Fund target and Monthly fund
+    contribution, as typed (an empty `monthly` clears it). A target below the
+    Current fund balance sends the difference back to Available from `now` on.
+    Returns the toast's message. Raises FundError (or CategoryError for a name
+    any other category has), changing nothing."""
+    if not " ".join(name.split()):
+        raise FundError("Enter a name for the fund.")
+    target_cents = _amount(target, "Enter a target, like 1000.")
+    if target_cents is None:
+        raise FundError("Enter a target, like 1000.")
+    monthly_cents = _amount(monthly, "Enter a monthly amount, like 100, or leave it empty.")
+    with db.transaction(conn):
+        before = fund(conn, fund_id)
+        name = categorization.checked_name(conn, name, ignore_id=fund_id)
+        conn.execute("UPDATE categories SET name = ?, fund_monthly_cents = ? WHERE id = ?",
+                     (name, monthly_cents, fund_id))
+        if target_cents != before.target_cents:
+            _set_fund_target(conn, fund_id, target_cents, now)
+    message = f"Saved {name}."
+    back = _returned_by_target(before, target_cents)
+    if back:
+        message += f" {money.unsigned(back)} went back to Available."
+    return message
+
+
+def _returned_by_target(target_fund: Fund, target_cents: int | None) -> int:
+    """What a Fund target of `target_cents` would send back to Available: the
+    part of the Current fund balance above it ($0 when it is not lower)."""
+    return 0 if target_cents is None else max(0, target_fund.balance_cents - target_cents)
+
+
+def target_preview(conn: sqlite3.Connection, fund_id: int, target: str) -> int:
+    """The Settings dialog's warning while the owner types a target: what saving
+    it would send back to Available ($0 for a higher target or one not yet valid)."""
+    try:
+        cents = _amount(target, "")
+    except FundError:
+        return 0
+    return _returned_by_target(fund(conn, fund_id), cents)
+
+
 def undo(conn: sqlite3.Connection, entry_id: int) -> str:
     """Undo a Fund contribution or Fund withdrawal (the toast's Undo): its entry
     leaves the history, so every balance is as if it never happened. Returns the
@@ -228,40 +340,143 @@ def undo(conn: sqlite3.Connection, entry_id: int) -> str:
     return "Contribution undone" if entry["kind"] == CONTRIBUTION else "Withdrawal undone"
 
 
-# ---- previews for popups ----------------------------------------------------------
+# ---- previews for popups ------------------------------------------------------------
 #
-# Before a category change (one transaction, or "Also apply to N"), the
+# Before a category change on transactions (single or "Also apply to N"), the
 # categorization and change-history modules ask `preview` what it would do to
-# every Fund it touches: take one below $0 (the overspend popup, #27) or past
-# its target (the over-target question, #29). A change that goes past a target
-# raises ChangePastTarget until the owner answers; the answer is recorded with
-# `answer_past_target` in the same database transaction as the change.
+# every Fund it touches: would one go below $0 (the overspend popup, #27) or
+# past its target (the over-target popup, #29), and by how much. They stay the
+# owners of category changes; this module only answers and records what the
+# owner confirmed.
 
 @dataclass(frozen=True)
-class Effect:
+class FundEffect:
     """What a proposed category change would do to one Fund."""
     fund_id: int
     name: str
-    balance_cents: int  # the Current fund balance now
-    target_cents: int  # the Fund target now
-    below_zero_cents: int  # how much more would come out of Available because the Fund stops at $0
-    past_target_cents: int  # how much would go past the target (kept in Available unless raised)
-    raised_target_cents: int  # the target "Raise the target" would end at
-    raised_balance_cents: int  # the balance with the target raised: "This would make it $X"
+    balance_before_cents: int  # the Current fund balance now
+    balance_after_cents: int  # ... after the change
+    moved_cents: int  # the moved transactions' net amount into this Fund (negative: charges into it,
+    #                   or refunds out of it)
+    transactions: int  # how many of the moved transactions end up in this Fund
+    below_zero_cents: int  # more money the Fund can't cover, so it comes out of Available instead
+    past_target_cents: int  # more money that would take the Fund past its target with no answer (#29)
+    # For the over-target question (#29), when past_target_cents > 0:
+    target_cents: int = 0  # the Fund target now
+    raised_target_cents: int = 0  # the target "Raise the target" ends at
+    raised_balance_cents: int = 0  # the balance with the target raised: "This would make it $X"
     # (event key, cents past the target) for each overflowing event an answer covers:
     fit_events: tuple[tuple[str, int], ...] = ()  # "keep it at the target"
     raise_events: tuple[tuple[str, int], ...] = ()  # "raise the target"
 
     def __str__(self) -> str:
-        return (f"{self.name} has {money.unsigned(self.balance_cents)} and its target is "
-                f"{money.unsigned(self.target_cents)}. This would make it {money.unsigned(self.raised_balance_cents)}.")
+        return (f"{self.name} has {money.unsigned(self.balance_before_cents)} and its target is "
+                f"{money.unsigned(self.target_cents)}. This would make it "
+                f"{money.unsigned(self.raised_balance_cents)}.")
+
+
+@dataclass(frozen=True)
+class Preview:
+    """What a proposed category change would do to the Funds and to Available."""
+    effects: list[FundEffect]  # every Fund whose history the change touches, in creation order
+    available_before_cents: int | None  # None until a Checking balance has been read
+    available_after_cents: int | None
+    # [(plaid_id, fund_id, cents)]: each transaction that would push its Fund below $0, and by how much
+    overflows: list[tuple[str, int, int]]
+
+    @property
+    def overspent(self) -> list[FundEffect]:
+        """Funds the change would take below $0 (the overspend popup)."""
+        return [e for e in self.effects if e.below_zero_cents > 0]
+
+    @property
+    def past_target(self) -> list[FundEffect]:
+        """Funds the change would take past their target (the over-target popup, #29)."""
+        return [e for e in self.effects if e.past_target_cents > 0]
+
+
+class Overspend(Exception):
+    """A category change would take a Fund below $0: the owner is asked first
+    (the overspend popup) and nothing changes until they say OK."""
+
+    def __init__(self, preview: Preview):
+        super().__init__("; ".join(f"{e.name} only has {money.unsigned(e.balance_before_cents)}"
+                                   for e in preview.overspent))
+        self.preview = preview
+
+
+def preview(conn: sqlite3.Connection, moves: Mapping[str, int | None]) -> Preview:
+    """What giving each transaction in `moves` ({plaid_id: category id, or None
+    for no category or one that is not a Fund}) its new category would do to
+    every Fund it touches and to Available. Changes nothing."""
+    before, after = _walk(conn), _walk(conn, moves=moves)
+    old = {r["plaid_id"]: (r["id"], r["category_id"], r["amount_cents"]) for r in conn.execute(
+        f"SELECT id, plaid_id, category_id, amount_cents FROM transactions"
+        f" WHERE plaid_id IN ({','.join('?' * len(moves))})", list(moves))}
+    moved, counts = {}, {}
+    for plaid_id, (_, was, cents) in old.items():
+        now_in = moves[plaid_id]
+        if was == now_in:
+            continue
+        moved[was] = moved.get(was, 0) - cents
+        moved[now_in] = moved.get(now_in, 0) + cents
+        counts[now_in] = counts.get(now_in, 0) + 1
+    rows = conn.execute("SELECT id, name FROM categories WHERE type = ? ORDER BY id", (FUND,)).fetchall()
+    effects = [FundEffect(r["id"], r["name"], before[r["id"]].balance_cents, after[r["id"]].balance_cents,
+                          moved.get(r["id"], 0), counts.get(r["id"], 0),
+                          max(0, after[r["id"]].below_zero_cents - before[r["id"]].below_zero_cents),
+                          _new_past_target(before[r["id"]], after[r["id"]]))
+               for r in rows if r["id"] in moved or before[r["id"]] != after[r["id"]]]
+    effects = [_with_raise(conn, moves, effect, before[effect.fund_id], after[effect.fund_id])
+               if effect.past_target_cents else effect for effect in effects]
+    plaid_ids = {row_id: plaid_id for plaid_id, (row_id, _, _) in old.items()}
+    overflows = [(plaid_ids[row_id], fund_id, cents) for fund_id, state in after.items()
+                 for row_id, cents in state.overflows.items()
+                 if row_id in plaid_ids and cents > before[fund_id].overflows.get(row_id, 0)]
+    split = checking.balances(conn, sum(state.balance_cents for state in before.values()))
+    shift = sum(state.balance_cents for state in after.values()) - sum(s.balance_cents for s in before.values())
+    return Preview(effects, None if split is None else split.available_cents,
+                   None if split is None else split.available_cents - shift, overflows)
+
+
+def _new_past_target(before: _State, after: _State) -> int:
+    """How much more goes past the target with no answer: per event, only what the change adds."""
+    return sum(cents - before.past_target.get(key, 0) for key, cents in after.past_target.items()
+               if cents > before.past_target.get(key, 0))
+
+
+_ALL = 1 << 62  # an answer that covers any amount (while previewing "raise the target")
+
+
+def _with_raise(conn: sqlite3.Connection, moves: Mapping[str, int | None], effect: FundEffect,
+                before: _State, after: _State) -> FundEffect:
+    """`effect` with what the over-target question needs: the overflowing events
+    each answer would cover, and where "Raise the target" would leave the Fund.
+    Raising is replayed one round at a time, as a raised target can let a later
+    event go past it too."""
+    new = tuple(k for k, cents in after.past_target.items() if cents > before.past_target.get(k, 0))
+    answers = _answers(conn)
+    raised, raise_events = after, ()
+    while True:
+        more = tuple(k for k, cents in raised.past_target.items()
+                     if cents > before.past_target.get(k, 0) and k not in raise_events)
+        if not more:
+            break
+        raise_events += more
+        raised = _walk(conn, moves=moves,
+                       answers=answers | {(effect.fund_id, k): (RAISE, _ALL) for k in raise_events})[effect.fund_id]
+    return replace(effect, target_cents=before.target_cents, raised_target_cents=raised.target_cents,
+                   raised_balance_cents=raised.balance_cents,
+                   fit_events=tuple((k, after.over_target[k]) for k in new),
+                   raise_events=tuple((k, raised.over_target[k]) for k in raise_events))
 
 
 class ChangePastTarget(Exception):
     """A category change would take one or more Funds past their target: the
-    owner is asked first ("Keep it at the target" or "Raise the target")."""
+    owner is asked first ("Keep it at the target" or "Raise the target"), and
+    nothing changes until they answer."""
 
-    def __init__(self, effects: list[Effect]):
+    def __init__(self, effects: list[FundEffect]):
         super().__init__(" ".join(str(e) for e in effects))
         self.effects = effects  # only the Funds that would go past their target
 
@@ -271,67 +486,75 @@ class ChangePastTarget(Exception):
         return sum(e.past_target_cents for e in self.effects)
 
 
-_ALL = 1 << 62  # an answer that covers any amount (while previewing "raise the target")
-
-
-def preview(conn: sqlite3.Connection, moves: dict[str, int | None]) -> list[Effect]:
-    """What moving transactions to other categories ({plaid_id: category id, or
-    None for no category}) would do to each Fund it touches: an Effect for each
-    Fund that would go below $0 or past its target (only what this change adds:
-    an earlier overflow is not counted again). Changes nothing."""
-    ids = {r["id"]: (r["category_id"], moves[r["plaid_id"]]) for r in conn.execute(
-        f"SELECT id, plaid_id, category_id FROM transactions WHERE plaid_id IN ({','.join('?' * len(moves))})",
-        tuple(moves))}
-    by_id = {tx_id: new for tx_id, (_, new) in ids.items()}
-    touched = {c for pair in ids.values() for c in pair if c is not None}
-    answers = _answers(conn)
-    before = _walk(conn, answers=answers)
-    after = _walk(conn, moves=by_id, answers=answers)
-    effects = []
-    for fund_id in sorted(touched & set(before)):
-        was, will = before[fund_id], after[fund_id]
-        new_overflows = tuple(k for k, cents in will.past_target.items() if cents > was.past_target.get(k, 0))
-        below = max(0, will.below_zero_cents - was.below_zero_cents)
-        if not new_overflows and not below:
-            continue
-        # "Raise the target": answer each new overflow with a raise, until none is left
-        # (a raised target can let a later event go past it too).
-        raised, raise_events = will, ()
-        while True:
-            more = tuple(k for k, cents in raised.past_target.items()
-                         if cents > was.past_target.get(k, 0) and k not in raise_events)
-            if not more:
-                break
-            raise_events += more
-            raised = _walk(conn, moves=by_id,
-                           answers=answers | {(fund_id, k): (RAISE, _ALL) for k in raise_events})[fund_id]
-        name = conn.execute("SELECT name FROM categories WHERE id = ?", (fund_id,)).fetchone()["name"]
-        effects.append(Effect(
-            fund_id, name, was.balance_cents, was.target_cents, below,
-            sum(will.past_target[k] - was.past_target.get(k, 0) for k in new_overflows),
-            raised.target_cents, raised.balance_cents,
-            tuple((k, will.overflow[k]) for k in new_overflows),
-            tuple((k, raised.overflow[k]) for k in raise_events)))
-    return effects
-
-
-def check_past_target(effects: list[Effect], answer: str | None) -> list[Effect]:
-    """The Effects that go past a target. Raises ChangePastTarget for them unless
-    `answer` (FIT or RAISE) already answers the question."""
-    past = [e for e in effects if e.past_target_cents]
+def check_past_target(proposed: Preview, answer: str | None) -> list[FundEffect]:
+    """The Funds a previewed change takes past their target. Raises
+    ChangePastTarget for them unless `answer` (FIT or RAISE) already answers."""
+    past = proposed.past_target
     if past and answer not in (FIT, RAISE):
         raise ChangePastTarget(past)
     return past
 
 
-def answer_past_target(conn: sqlite3.Connection, effects: list[Effect], answer: str, now: datetime) -> None:
-    """Record the owner's answer for each Fund a change takes past its target.
-    Call it in the database transaction that makes the change."""
+def answer_past_target(conn: sqlite3.Connection, effects: list[FundEffect], answer: str | None,
+                       now: datetime) -> None:
+    """Record the owner's answer for each Fund a change takes past its target
+    (from `check_past_target`). Runs inside the caller's database transaction,
+    together with the change itself."""
     rows = [(e.fund_id, event, answer, cents, now.isoformat(timespec="microseconds"))
             for e in effects for event, cents in (e.raise_events if answer == RAISE else e.fit_events)]
     conn.executemany("INSERT INTO fund_answers (fund_id, event, answer, cents, answered_at) VALUES (?, ?, ?, ?, ?)"
                      " ON CONFLICT (fund_id, event) DO UPDATE SET answer = excluded.answer,"
                      " cents = excluded.cents, answered_at = excluded.answered_at", rows)
+
+
+def transaction_posted(conn: sqlite3.Connection, pending_id: str, posted_id: str) -> None:
+    """For sync: a pending transaction posted as a new row. Over-target answers
+    given for the pending one now hold for the posted one."""
+    ids = {r["plaid_id"]: r["id"] for r in conn.execute(
+        "SELECT id, plaid_id FROM transactions WHERE plaid_id IN (?, ?)", (pending_id, posted_id))}
+    if pending_id in ids and posted_id in ids:
+        conn.execute("UPDATE OR IGNORE fund_answers SET event = ? WHERE event = ?",
+                     (f"t{ids[posted_id]}", f"t{ids[pending_id]}"))
+
+
+def confirm_overspends(conn: sqlite3.Connection, confirmed: Preview, now: datetime) -> None:
+    """The owner said OK in the overspend popup: remember each overspend they
+    confirmed (transaction, Fund, how much), so the "overspent without you"
+    notice (#28) leaves those out. Runs inside the caller's database transaction,
+    together with the change itself."""
+    conn.executemany("INSERT INTO overspend_confirmations (plaid_id, fund_id, cents, at) VALUES (?, ?, ?, ?)",
+                     [(plaid_id, fund_id, cents, now.isoformat(timespec="microseconds"))
+                      for plaid_id, fund_id, cents in confirmed.overflows])
+
+
+@dataclass(frozen=True)
+class _Overspend:
+    """A transaction the walk found taking its Fund below $0 (for #28's notice)."""
+    plaid_id: str
+    fund_id: int
+    cents: int  # how much of it came out of Available
+    confirmed_cents: int  # the most the owner confirmed in a popup for it (0: never)
+
+    @property
+    def confirmed(self) -> bool:
+        return self.confirmed_cents >= self.cents
+
+
+def _overspends(conn: sqlite3.Connection) -> list[_Overspend]:
+    """Every overspend in the history now, each with what the owner confirmed
+    for it. A confirmation made while the transaction was pending still counts
+    after it posts. #28 derives "overspent without you" from the unconfirmed ones."""
+    found = []
+    for fund_id, state in _walk(conn).items():
+        for row_id, cents in state.overflows.items():
+            tx = conn.execute("SELECT plaid_id, pending_plaid_id FROM transactions WHERE id = ?",
+                              (row_id,)).fetchone()
+            confirmed = conn.execute(
+                "SELECT COALESCE(MAX(cents), 0) FROM overspend_confirmations"
+                " WHERE fund_id = ? AND plaid_id IN (?, ?)",
+                (fund_id, tx["plaid_id"], tx["pending_plaid_id"] or tx["plaid_id"])).fetchone()[0]
+            found.append(_Overspend(tx["plaid_id"], fund_id, cents, confirmed))
+    return found
 
 
 # ---- monthly fund contributions ----------------------------------------------------
@@ -394,14 +617,18 @@ def _monthly_due(conn: sqlite3.Connection, month_start: str) -> dict[int, int]:
 #             event with the step for its kind (`_STEPS`), giving a `_State`
 #             per Fund. `until` stops it at a moment (a month's end, #36).
 #   steps     are where the rules live: a "target" event sets the target in
-#             effect from then on; contributions add, withdrawals take away.
+#             effect from then on (one below the balance trims the balance to
+#             it: the rest goes back to Available, #25); contributions add,
+#             withdrawals take away.
+#             A transaction step stops the balance at $0 and counts the rest
+#             in `_State.below_zero_cents` / `overflows`, against Available
+#             (#27). `moves` replays it with proposed categories (`preview`).
 #             After every step but a target one, `_keep_in_bounds` (#29) holds
-#             the Fund between $0 and its target: below $0 the rest comes out
-#             of Available (`_State.below_zero`, for #27/#28); past the target
-#             the rest stays in Available unless a recorded answer (the
-#             fund_answers table) raises the target; past it with no answer
-#             is `_State.past_target` (#30's banners). #35 adds an archive
-#             event after which every step passes through ($0).
+#             the Fund at its target: the rest stays in Available unless a
+#             recorded answer (fund_answers) raises the target; an overflow
+#             with no answer is `_State.past_target` (#30's banners). It also
+#             stops an entry (a withdrawal replayed after a change) at $0. #35
+#             adds an archive event after which every step passes through ($0).
 #
 # The commands check their rules against the walk's result *before* recording
 # an entry, so entries the owner makes never need clamping; only events the
@@ -419,7 +646,7 @@ class _Event:
 
     @property
     def key(self) -> str:
-        """Names the event for an answer (fund_answers.event): 't<transaction id>' or 'e<entry id>'."""
+        """Names the event for an over-target answer (fund_answers.event): 't<transaction id>' or 'e<entry id>'."""
         return f"{'t' if self.kind == TRANSACTION else 'e'}{self.seq}"
 
 
@@ -428,37 +655,44 @@ class _State:
     """One Fund partway through the walk."""
     target_cents: int  # the Fund target in effect at this point
     balance_cents: int = 0
-    # {event key: cents} what an event would have taken below $0, taken from Available instead.
-    below_zero: dict[str, int] = field(default_factory=dict)
-    # {event key: cents} what an event would have put past the target with no
-    # recorded answer: held in Available (#30 shows a banner for each).
+    # Money the Fund could not cover: transactions past $0 came out of Available instead (#27).
+    below_zero_cents: int = 0
+    # Money that would have gone past the target with no answer from the owner (#29;
+    # held in Available, #30's banners), and the same per event key.
+    past_target_cents: int = 0
     past_target: dict[str, int] = field(default_factory=dict)
-    # {event key: cents} everything an event put past the target, answered or not.
-    overflow: dict[str, int] = field(default_factory=dict)
+    # {event key: cents} everything an event took past the target, answered or not.
+    over_target: dict[str, int] = field(default_factory=dict)
+    # Money kept in Available because the Fund was at its target (no answer, or "keep it at the target").
+    kept_out_cents: int = 0
+    # {transaction row id: cents of it that came out of Available} for each transaction that overspent the Fund.
+    overflows: dict[int, int] = field(default_factory=dict)
 
-    @property
-    def below_zero_cents(self) -> int:
-        return sum(self.below_zero.values())
 
-    @property
-    def past_target_cents(self) -> int:
-        return sum(self.past_target.values())
+@dataclass(frozen=True)
+class _Step:
+    """What one event did to its Fund during the walk."""
+    event: _Event
+    balance_before_cents: int
+    balance_after_cents: int
+    below_zero_cents: int  # how much of it came out of Available because the Fund hit $0
+    past_target_cents: int  # how much of it stayed in Available because the Fund hit its target (#29)
 
 
 def _history(conn: sqlite3.Connection, until: str | None = None,
-             moves: dict[int, int | None] | None = None) -> list[_Event]:
+             moves: Mapping[str, int | None] | None = None) -> list[_Event]:
     """Every Fund's history in the order it happened, up to `until` (ISO time, inclusive).
 
     Ledger entries carry the moment they were made. Transactions (posted and
     pending; a pending one the bank drops is deleted by sync, so it stops
     counting) have a date and the moment the app first saw them: one counts at
     the end of its date, or when first seen if that is earlier (so an entry the
-    owner makes after a charge appeared comes after it), and never before the
-    Fund existed (one dated earlier counts just after the Fund's creation). At
-    the same moment, ledger entries come before transactions.
+    owner makes after a charge appeared comes after it, #29), and never before
+    the Fund existed (one dated earlier counts just after the Fund's creation).
+    At the same moment, ledger entries come before transactions.
 
-    `moves` ({transaction id: category id or None}) replays history as if those
-    transactions were in those categories instead (for `preview`)."""
+    `moves` ({plaid_id: category id or None}) replays history as if those
+    transactions had those categories instead: what a proposed change would do (`preview`)."""
     moves = moves or {}
     entries = [_Event(r["at"], r["id"], r["fund_id"], r["kind"], r["amount_cents"]) for r in conn.execute(
         "SELECT id, fund_id, kind, amount_cents, at FROM fund_entries")]
@@ -466,13 +700,9 @@ def _history(conn: sqlite3.Connection, until: str | None = None,
     for entry in entries:
         created[entry.fund_id] = min(created.get(entry.fund_id, entry.at), entry.at)
     fund_ids = {r["id"] for r in conn.execute("SELECT id FROM categories WHERE type = ?", (FUND,))}
-    rows = conn.execute(
-        "SELECT t.id, t.category_id, t.amount_cents, t.date, t.seen_at FROM transactions t"
-        " LEFT JOIN categories c ON c.id = t.category_id"
-        f" WHERE c.type = ? OR t.id IN ({','.join('?' * len(moves))})", (FUND, *moves)).fetchall()
     spent = []
-    for r in rows:
-        category_id = moves.get(r["id"], r["category_id"])
+    for r in conn.execute("SELECT id, plaid_id, category_id, amount_cents, date, seen_at FROM transactions"):
+        category_id = moves.get(r["plaid_id"], r["category_id"])
         if category_id in fund_ids:
             end_of_day = r["date"] + "T23:59:59.999999"
             at = min(end_of_day, r["seen_at"] or end_of_day)
@@ -482,43 +712,53 @@ def _history(conn: sqlite3.Connection, until: str | None = None,
                   key=lambda e: (e.at, e.kind == TRANSACTION, e.seq))
 
 
-def _walk(conn: sqlite3.Connection, until: str | None = None, moves: dict[int, int | None] | None = None,
+def _walk(conn: sqlite3.Connection, until: str | None = None,
+          moves: Mapping[str, int | None] | None = None, steps: list["_Step"] | None = None,
           answers: dict[tuple[int, str], tuple[str, int]] | None = None) -> dict[int, _State]:
-    """Every Fund's state (archived ones too) after its history up to `until` (None: everything so far).
-
-    `moves` replays it as if some transactions were in other categories, and
-    `answers` ({(fund id, event key): (FIT or RAISE, cents)}) with other over-target
-    answers than the recorded ones (both for `preview`)."""
+    """Every Fund's state (archived ones too) after its history up to `until` (None: everything so far),
+    with `moves` as in `_history`. Given a `steps` list, appends what each event did to its Fund, in
+    walk order (for History, #34, and the Budget page's per-month activity, #36). `answers`
+    replays it with other over-target answers than the recorded ones (`_answers`; for `preview`)."""
     if answers is None:
         answers = _answers(conn)
     states = {r["id"]: _State(r["fund_target_cents"])
               for r in conn.execute("SELECT id, fund_target_cents FROM categories WHERE type = ?", (FUND,))}
     for event in _history(conn, until, moves):
         state = states[event.fund_id]
+        before = _Step(event, state.balance_cents, state.balance_cents, state.below_zero_cents, state.kept_out_cents)
         _STEPS[event.kind](state, event)
         if event.kind != TARGET:
             _keep_in_bounds(state, event, answers.get((event.fund_id, event.key)))
+        if steps is not None:
+            steps.append(replace(before, balance_after_cents=state.balance_cents,
+                                 below_zero_cents=state.below_zero_cents - before.below_zero_cents,
+                                 past_target_cents=state.kept_out_cents - before.past_target_cents))
     return states
 
 
 def _keep_in_bounds(state: _State, event: _Event, answer: tuple[str, int] | None) -> None:
-    """A Fund never goes below $0: the rest comes out of Available. It never goes
-    past its target without the owner's answer: `answer` is (FIT or RAISE, the
-    cents past the target it was given for). "Raise the target" raises it by up
-    to those cents; "keep it at the target" (and no answer) leaves the rest in
-    Available. Anything past the target beyond an answer's cents has no answer."""
+    """A Fund never goes past its target without the owner's answer: `answer` is
+    (FIT or RAISE, the cents past the target it was given for). "Raise the
+    target" raises it by up to those cents; "keep it at the target" (and no
+    answer) leaves the rest in Available. Anything past the target beyond an
+    answer's cents has no answer. (A transaction already stopped at $0 in its
+    step; an entry replayed after a change is stopped here.)"""
     if state.balance_cents < 0:
-        state.below_zero[event.key] = state.below_zero.get(event.key, 0) - state.balance_cents
+        state.below_zero_cents -= state.balance_cents
         state.balance_cents = 0
     elif state.balance_cents > state.target_cents:
         excess = state.balance_cents - state.target_cents
-        state.overflow[event.key] = state.overflow.get(event.key, 0) + excess
+        state.over_target[event.key] = state.over_target.get(event.key, 0) + excess
         kind, covered = answer or (None, 0)
         covered = min(covered, excess)
         if kind == RAISE:
             state.target_cents += covered
+        else:
+            state.kept_out_cents += covered
         if excess > covered:
             state.past_target[event.key] = state.past_target.get(event.key, 0) + excess - covered
+            state.past_target_cents += excess - covered
+            state.kept_out_cents += excess - covered
         state.balance_cents = state.target_cents
 
 
@@ -528,18 +768,10 @@ def _answers(conn: sqlite3.Connection) -> dict[tuple[int, str], tuple[str, int]]
             for r in conn.execute("SELECT fund_id, event, answer, cents FROM fund_answers")}
 
 
-def transaction_posted(conn: sqlite3.Connection, pending_id: str, posted_id: str) -> None:
-    """For sync: a pending transaction posted as a new row. Over-target answers
-    given for the pending one now hold for the posted one."""
-    ids = {r["plaid_id"]: r["id"] for r in conn.execute(
-        "SELECT id, plaid_id FROM transactions WHERE plaid_id IN (?, ?)", (pending_id, posted_id))}
-    if pending_id in ids and posted_id in ids:
-        conn.execute("UPDATE OR IGNORE fund_answers SET event = ? WHERE event = ?",
-                     (f"t{ids[posted_id]}", f"t{ids[pending_id]}"))
-
-
 def _set_target(state: _State, event: _Event) -> None:
+    """The target from here on. A target below the balance sends the rest back to Available."""
     state.target_cents = event.cents
+    state.balance_cents = min(state.balance_cents, event.cents)
 
 
 def _put_in(state: _State, event: _Event) -> None:
@@ -551,8 +783,15 @@ def _take_out(state: _State, event: _Event) -> None:
 
 
 def _transaction(state: _State, event: _Event) -> None:
-    """A charge lowers the Fund, a refund raises it (`_keep_in_bounds` then applies $0 and the target)."""
+    """A charge lowers the Fund, a refund raises it. The Fund never goes below
+    $0: the part of a charge it can't cover comes out of Available (#27).
+    (`_keep_in_bounds` then holds it at its target, #29.)"""
     state.balance_cents += event.cents
+    if state.balance_cents < 0:
+        overflow = -state.balance_cents
+        state.balance_cents = 0
+        state.below_zero_cents += overflow
+        state.overflows[event.seq] = overflow
 
 
 _STEPS = {TARGET: _set_target, CONTRIBUTION: _put_in, MONTHLY: _put_in, WITHDRAWAL: _take_out,

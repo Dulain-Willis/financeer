@@ -19,11 +19,13 @@
   </div></div>
 </div>
 
-{# Contribute / Withdraw: the row's button loads the dialog's content (_fund_move_form.html) and static/app.js opens it. #}
+{# Contribute / Withdraw / Settings: the row's button or menu loads the dialog's content
+   (_fund_move_form.html or _fund_settings_form.html) and static/app.js opens it. #}
 <div class="modal fade" id="fund-dialog" tabindex="-1" aria-labelledby="fund-dialog-title"
-     {%- if dialog.kind in ("contribute", "withdraw") %} data-open{% endif %}>
+     {%- if dialog.kind in ("contribute", "withdraw", "settings") %} data-open{% endif %}>
   <div class="modal-dialog"><div class="modal-content">
-    {% if dialog.kind in ("contribute", "withdraw") %}{% include "_fund_move_form.html" %}{% endif %}
+    {% if dialog.kind in ("contribute", "withdraw") %}{% include "_fund_move_form.html" %}
+    {%- elif dialog.kind == "settings" %}{% include "_fund_settings_form.html" %}{% endif %}
   </div></div>
 </div>
 <p class="text-muted small mt-4">Contributions come out of Available. Withdrawals go back into Available. Nothing moves at the bank.</p>

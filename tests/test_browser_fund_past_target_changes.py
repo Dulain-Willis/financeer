@@ -62,13 +62,13 @@ def test_a_refund_and_a_recategorized_charge_ask_before_going_past_the_target(li
     fake_plaid.add("refund2", date="2026-12-15", amount="-100", name="TIRE SHOP REFUND", merchant_name="Tire Shop")
     page.request.post(live_server + "/sync")
     page.goto(live_server + "/transactions")
-    question = page.locator("#question-modal")
+    question = page.locator("#fund-question-modal")
 
     # A refund into the full Fund: the question first. Cancel changes nothing.
     pick(page, "refund", "Car")
     expect(question.get_by_role("heading")).to_have_text("That would go past Car’s target")
     expect(question).to_contain_text("Car has $1,000.00 and its target is $1,000.00. This would make it $1,150.00.")
-    expect(page.locator("#question-modal.show")).to_be_visible()
+    expect(page.locator("#fund-question-modal.show")).to_be_visible()
     page.wait_for_timeout(400)  # let the modal finish fading in
     keep(screenshot("refund-question"))
     question.get_by_role("button", name="Cancel").click()
