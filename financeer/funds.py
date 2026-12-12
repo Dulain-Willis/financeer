@@ -33,6 +33,8 @@ CONTRIBUTION = "contribution"  # a Fund contribution by hand, the starting amoun
 MONTHLY = "monthly"  # a Monthly fund contribution (#32)
 WITHDRAWAL = "withdrawal"  # a Fund withdrawal
 TARGET = "target"  # the Fund target from this moment on (amount_cents is the target)
+# Not a ledger kind: a transaction categorized into the Fund, as the walk sees it.
+TRANSACTION = "transaction"
 
 # The owner's answers to the over-target question (PastTarget).
 FIT = "fit"  # "Add only up to the target"
@@ -268,6 +270,54 @@ def undo(conn: sqlite3.Connection, entry_id: int) -> str:
     return "Contribution undone" if entry["kind"] == CONTRIBUTION else "Withdrawal undone"
 
 
+# ---- monthly fund contributions ----------------------------------------------------
+#
+# The daily jobs call `run_monthly` after the sync. A monthly_runs row per month
+# (status done / waiting / skipped) makes it run exactly once per month, as soon
+# as the app is up on or after the 1st, surviving restarts. It never retries a
+# month on its own: a "waiting" month stays waiting until the owner decides (#33).
+
+RUN_DONE = "done"  # set aside (or nothing was due)
+RUN_WAITING = "waiting"  # short on the 1st: nothing set aside, waiting for the owner's decision (#33)
+RUN_SKIPPED = "skipped"  # the owner skipped the month (#33)
+
+
+def run_monthly(conn: sqlite3.Connection, now: datetime) -> None:
+    """Set aside this month's Monthly fund contributions, unless this month was already handled.
+
+    Each Fund created before the 1st gets min(monthly amount, room to its target).
+    When Available cannot cover the total, nothing is set aside and the month is
+    recorded as waiting for a decision. Until a Checking balance has been read,
+    nothing happens (the month is handled once one is known)."""
+    month = f"{now:%Y-%m}"
+    with db.transaction(conn):
+        if conn.execute("SELECT 1 FROM monthly_runs WHERE month = ?", (month,)).fetchone():
+            return
+        free = available(conn)
+        if free is None:
+            return
+        due = _monthly_due(conn, f"{month}-01T00:00:00")
+        total = sum(due.values())
+        status = RUN_DONE if total <= free else RUN_WAITING
+        conn.execute("INSERT INTO monthly_runs (month, status, ran_at, due_cents, available_cents)"
+                     " VALUES (?, ?, ?, ?, ?)",
+                     (month, status, now.isoformat(timespec="microseconds"), total, free))
+        if status == RUN_DONE:
+            for fund_id, cents in due.items():
+                _record(conn, fund_id, MONTHLY, cents, now)
+
+
+def _monthly_due(conn: sqlite3.Connection, month_start: str) -> dict[int, int]:
+    """{fund_id: cents} each Fund's Monthly fund contribution, capped at its room to the
+    target, for Funds created before `month_start` (a Fund created mid-month waits for
+    the next 1st). Funds with nothing due are left out."""
+    created_before = {r["fund_id"] for r in conn.execute(
+        "SELECT fund_id FROM fund_entries GROUP BY fund_id HAVING MIN(at) < ?", (month_start,))}
+    due = {f.id: min(f.monthly_cents, f.room_cents)
+           for f in funds(conn) if f.monthly_cents and f.id in created_before}
+    return {fund_id: cents for fund_id, cents in due.items() if cents > 0}
+
+
 # ---- the walk --------------------------------------------------------------------
 #
 # Every balance comes from replaying history, so recategorizing, sync changes,
@@ -300,7 +350,8 @@ class _Event:
     seq: int  # order among events at the same time
     fund_id: int
     kind: str  # a key of _STEPS
-    cents: int  # an entry's amount (always positive; the kind gives its direction)
+    cents: int  # an entry's amount (always positive; the kind gives its direction);
+    #             a transaction's amount is signed (negative = money out of the Fund)
 
 
 @dataclass
@@ -311,11 +362,25 @@ class _State:
 
 
 def _history(conn: sqlite3.Connection, until: str | None = None) -> list[_Event]:
-    """Every Fund's history in the order it happened, up to `until` (ISO time, inclusive)."""
-    rows = conn.execute(
-        "SELECT id, fund_id, kind, amount_cents, at FROM fund_entries WHERE ? IS NULL OR at <= ?"
-        " ORDER BY at, id", (until, until)).fetchall()
-    return [_Event(r["at"], r["id"], r["fund_id"], r["kind"], r["amount_cents"]) for r in rows]
+    """Every Fund's history in the order it happened, up to `until` (ISO time, inclusive).
+
+    Ledger entries carry the moment they were made. Transactions (posted and
+    pending; a pending one the bank drops is deleted by sync, so it stops
+    counting) only have a date: one counts at the end of its day, so a charge
+    comes after the owner's entries made that day, and never before the Fund
+    existed (one dated earlier counts just after the Fund's creation). At the
+    same moment, ledger entries come before transactions."""
+    entries = [_Event(r["at"], r["id"], r["fund_id"], r["kind"], r["amount_cents"]) for r in conn.execute(
+        "SELECT id, fund_id, kind, amount_cents, at FROM fund_entries")]
+    created = {}
+    for entry in entries:
+        created[entry.fund_id] = min(created.get(entry.fund_id, entry.at), entry.at)
+    spent = [_Event(max(r["date"] + "T23:59:59.999999", created.get(r["category_id"], "")), r["id"],
+                    r["category_id"], TRANSACTION, r["amount_cents"]) for r in conn.execute(
+        "SELECT t.id, t.category_id, t.amount_cents, t.date FROM transactions t"
+        " JOIN categories c ON c.id = t.category_id WHERE c.type = ?", (FUND,))]
+    return sorted((e for e in entries + spent if until is None or e.at <= until),
+                  key=lambda e: (e.at, e.kind == TRANSACTION, e.seq))
 
 
 def _walk(conn: sqlite3.Connection, until: str | None = None) -> dict[int, _State]:
@@ -341,7 +406,13 @@ def _take_out(state: _State, event: _Event) -> None:
     state.balance_cents -= event.cents
 
 
-_STEPS = {TARGET: _set_target, CONTRIBUTION: _put_in, MONTHLY: _put_in, WITHDRAWAL: _take_out}
+def _transaction(state: _State, event: _Event) -> None:
+    """A charge lowers the Fund, a refund raises it. (#27: the $0 floor; #29/#30: the target.)"""
+    state.balance_cents += event.cents
+
+
+_STEPS = {TARGET: _set_target, CONTRIBUTION: _put_in, MONTHLY: _put_in, WITHDRAWAL: _take_out,
+          TRANSACTION: _transaction}
 
 
 # ---- helpers ---------------------------------------------------------------------

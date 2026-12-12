@@ -100,12 +100,12 @@ def test_funds_stay_out_of_categories_groups_budgets_and_the_category_picker(cli
     categories_page = client.get("/categories").text
     groups_tab = client.get("/categories/groups").text
     budget_page = client.get("/?month=2026-12").text
-    picked = [c["name"] for s in picker(client)["sections"] for c in s["categories"]]
+    picked = [c["name"] for s in picker(client)["sections"] if s["label"] != "Funds" for c in s["categories"]]
 
     assert "Car" not in [r.get("name") for r in rows(categories_page)]
     assert "Car" not in groups_tab
     assert "Car" not in budget_page and "Groceries" in budget_page
-    assert "Car" not in picked  # Funds get their own picker section later (#26)
+    assert "Car" not in picked  # only in the picker's own Funds section (#26)
     assert [(r["name"], r["categories"]) for r in rows(groups_tab)] == [("Needs", "5"), ("Wants", "3")]
 
 

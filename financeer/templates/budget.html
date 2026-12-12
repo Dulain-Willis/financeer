@@ -62,15 +62,16 @@
    "Once your bank is connected and synced, each month's spending against your Category budgets shows here.") }}
 {% else %}
 <div class="row g-3 mb-3" data-row="totals">
-  <div class="col-md-4"><div class="card money-card"><div class="card-body">
+  <div class="col-md-4"><div class="card money-card h-100"><div class="card-body">
     <div class="text-muted small">Money in</div>
     <div class="num amount-in" data-field="money-in">{{ budget.money_in_cents | dollars }}</div>
   </div></div></div>
-  <div class="col-md-4"><div class="card money-card"><div class="card-body">
+  <div class="col-md-4"><div class="card money-card h-100"><div class="card-body">
     <div class="text-muted small">Money out</div>
     <div class="num" data-field="money-out">{{ budget.money_out_cents | dollars }}</div>
+    {% if budget.spent_from_funds_cents > 0 %}<div class="small text-muted" data-field="from-funds">includes {{ budget.spent_from_funds_cents | dollars }} spent from funds</div>{% endif %}
   </div></div></div>
-  <div class="col-md-4"><div class="card money-card"><div class="card-body">
+  <div class="col-md-4"><div class="card money-card h-100"><div class="card-body">
     <div class="text-muted small">Spending budget (Spending categories only)</div>
     {% if budget.spending.has_budget %}
     <div class="num"><span data-field="budget-spent">{{ budget.spending.budgeted_spent_cents | dollars }}</span>
