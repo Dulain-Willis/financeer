@@ -17,7 +17,7 @@ def test_the_picker_lists_funds_in_their_own_section_without_archived_ones(clien
     new_fund(client, "Car", "1000")
     new_fund(client, "Christmas", "500")
     old = new_fund(client, "Vacation", "2000")
-    client.post(f"/categories/{old}/archive")
+    client.post(f"/funds/{old}/archive")
 
     sections = picker(client)["sections"]
 
