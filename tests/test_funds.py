@@ -104,7 +104,8 @@ def test_funds_stay_out_of_categories_groups_budgets_and_the_category_picker(cli
 
     assert "Car" not in [r.get("name") for r in rows(categories_page)]
     assert "Car" not in groups_tab
-    assert "Car" not in budget_page and "Groceries" in budget_page
+    budget_rows = [r["name"] for r in rows(budget_page) if r["id"].startswith(("category-", "group-"))]
+    assert "Car" not in budget_rows and "Groceries" in budget_rows  # only in its Funds section (#36)
     assert "Car" not in picked  # only in the picker's own Funds section (#26)
     assert [(r["name"], r["categories"]) for r in rows(groups_tab)] == [("Needs", "5"), ("Wants", "3")]
 
@@ -121,5 +122,7 @@ def test_a_fund_never_gets_a_category_budget_or_a_group(client):
 
     assert budgeted.status_code == regrouped.status_code == 422
     assert "Only Spending categories have a budget." in budgeted.text
-    assert "Car" not in client.get("/?month=2026-12").text and "Car" not in client.get("/categories/groups").text
+    assert "Car" not in [r["name"] for r in rows(client.get("/?month=2026-12").text)
+                         if r["id"].startswith(("category-", "group-"))]
+    assert "Car" not in client.get("/categories/groups").text
     assert [f["name"] for f in funds_table(client)] == ["Car"]

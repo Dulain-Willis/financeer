@@ -1,8 +1,10 @@
 {# The Funds table (the mockups' default layout). #}
-{% if not funds %}
+{% if not funds and not archived %}
 {% from "_empty_state.html" import empty_state %}
 {{ empty_state("bi-piggy-bank", "No funds yet",
    "A fund sets part of your checking aside for something like Car, Christmas or Emergency. Click New fund to start one.") }}
+{% elif not funds %}
+<p class="text-muted small mb-3">Every fund is archived. Restore one below, or click New fund to start one.</p>
 {% else %}
 <p class="text-muted small mb-3" data-row="funds-summary"><span data-field="summary">
   {{- funds | sum(attribute="balance_cents") | dollars }} set aside in {{ funds | length }} fund{{ "" if funds | length == 1 else "s" }}
@@ -51,4 +53,25 @@
     </tbody>
   </table>
 </div>
+{% endif %}
+{% if archived %}
+{# Archived Funds hold $0; Restore brings one back at $0 with its settings. #}
+<details class="mt-4" data-row="archived-funds"><summary class="text-muted">Archived funds ({{ archived | length }})</summary>
+  <div class="card mt-2"><ul class="list-group list-group-flush">
+    {% for f in archived %}
+    <li class="list-group-item d-flex align-items-center gap-2" data-row="archived-fund-{{ f.id }}">
+      <span class="flex-grow-1"><span data-field="name">{{ f.name }}</span>
+        <span class="small text-muted">archived{% if f.archived_at %} <span data-field="archived">{{ f.archived_at.strftime("%b %Y") }}</span>{% endif %}
+          &middot; <span data-field="balance">{{ f.balance_cents | dollars }}</span></span></span>
+      {% if f.deletable %}
+      <button type="button" class="btn btn-sm btn-outline-danger" data-action="delete" data-arm="Really delete?"
+              title="No transactions use this fund" hx-post="/funds/{{ f.id }}/delete" hx-trigger="confirmed"
+              hx-target="#funds-list">Delete</button>
+      {% endif %}
+      <button type="button" class="btn btn-sm btn-outline-dark" data-action="restore"
+              hx-post="/funds/{{ f.id }}/restore" hx-target="#funds-list">Restore</button>
+    </li>
+    {% endfor %}
+  </ul></div>
+</details>
 {% endif %}

@@ -17,7 +17,7 @@ def test_the_picker_lists_funds_in_their_own_section_without_archived_ones(clien
     new_fund(client, "Car", "1000")
     new_fund(client, "Christmas", "500")
     old = new_fund(client, "Vacation", "2000")
-    client.post(f"/categories/{old}/archive")
+    client.post(f"/funds/{old}/archive")
 
     sections = picker(client)["sections"]
 
@@ -105,7 +105,7 @@ def test_money_out_includes_fund_spending_and_says_how_much_but_budgets_do_not(c
     assert totals["money-in"] == "$0.00"
     assert (totals["budget-spent"], totals["budget-planned"]) == ("$100.00", "$400.00")
     assert row(html, "group-Needs")["spent"] == "$100.00"
-    assert "Car" not in [r.get("name") for r in rows(html)]
+    assert "Car" not in [r.get("name") for r in rows(html) if r["id"].startswith(("category-", "group-"))]
     assert "need a category" not in html
 
 

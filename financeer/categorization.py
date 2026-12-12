@@ -411,22 +411,29 @@ def categories_in_use(conn: sqlite3.Connection) -> set[int]:
 def archive_category(conn: sqlite3.Connection, category_id: int, current_month: str) -> None:
     """Archive a category from `current_month` ("YYYY-MM") on: its budget stops
     counting from that month, and earlier months keep it."""
-    _category(conn, category_id)
+    _not_a_fund(conn, category_id)
     with db.transaction(conn):
         conn.execute("UPDATE categories SET archived = 1, archived_from = ? WHERE id = ?",
                      (current_month, category_id))
 
 
 def restore_category(conn: sqlite3.Connection, category_id: int) -> None:
-    _category(conn, category_id)
+    _not_a_fund(conn, category_id)
     with db.transaction(conn):
         conn.execute("UPDATE categories SET archived = 0, archived_from = NULL WHERE id = ?", (category_id,))
+
+
+def _not_a_fund(conn: sqlite3.Connection, category_id: int) -> None:
+    """Refuse a Fund: it is archived, restored and deleted on the Funds page,
+    where its balance goes back to Available (funds.archive / restore / delete)."""
+    if _category(conn, category_id)["type"] == FUND:
+        raise CategoryError("A fund is archived or deleted on the Funds page.")
 
 
 def delete_category(conn: sqlite3.Connection, category_id: int) -> None:
     """Delete a category no transaction, saved categorization or change history uses.
     Raises CategoryError otherwise."""
-    _category(conn, category_id)
+    _not_a_fund(conn, category_id)
     if conn.execute("SELECT 1 FROM transactions WHERE category_id = ?", (category_id,)).fetchone():
         raise CategoryError("This category has transactions. Archive it instead.")
     if conn.execute("SELECT 1 FROM saved_categorizations WHERE category_id = ?", (category_id,)).fetchone():

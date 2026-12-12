@@ -166,6 +166,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                 "budget": budget.month_budget(conn, month),
                 # Only today's balance is known, so past months show no Checking or Available.
                 "balances": funds.balances(conn) if month == current_month() else None,
+                "fund_months": funds.month_activity(conn, month),
                 "past_month": month != current_month()})
 
     @app.exception_handler(NotFound)
@@ -428,7 +429,8 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
 
         `dialog` is {"kind": "new" | "contribute" | "withdraw" | "settings", "error", "typed", "fund", "question"}."""
         dialog = dialog or {}
-        context = {"section": "funds", "funds": funds.funds(conn), "balances": funds.balances(conn),
+        context = {"section": "funds", "funds": funds.funds(conn), "archived": funds.archived_funds(conn),
+                   "balances": funds.balances(conn),
                    "dialog": dialog, "error": dialog.get("error") if dialog.get("kind") == "new" else None,
                    "typed": dialog.get("typed", {})}
         if dialog.get("error") or dialog.get("question"):
@@ -494,6 +496,37 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                 return RedirectResponse("/funds", status_code=303)
             return funds_page(request, conn, toast={"message": message})
 
+    # Archive (in a Fund's Settings), Restore and Delete (Archived section; Delete also in Settings).
+    # Before the Contribute/Withdraw routes, whose /funds/{id}/{kind} would match them too.
+    @app.post("/funds/{fund_id}/archive")
+    def archive_fund(request: Request, fund_id: int):
+        with closing(db.connect(db_path)) as conn:
+            message = funds.archive(conn, fund_id, clock())
+            if not is_htmx(request):
+                return RedirectResponse("/funds", status_code=303)
+            return funds_page(request, conn, toast={"message": message})
+
+    @app.post("/funds/{fund_id}/restore")
+    def restore_fund(request: Request, fund_id: int):
+        with closing(db.connect(db_path)) as conn:
+            message = funds.restore(conn, fund_id, clock())
+            if not is_htmx(request):
+                return RedirectResponse("/funds", status_code=303)
+            return funds_page(request, conn, toast={"message": message})
+
+    @app.post("/funds/{fund_id}/delete")
+    def delete_fund(request: Request, fund_id: int):
+        """Delete is only offered for a Fund nothing uses; a refusal answers 409 saying why (as a toast)."""
+        with closing(db.connect(db_path)) as conn:
+            try:
+                message = funds.delete(conn, fund_id)
+            except funds.FundError as error:
+                return PlainTextResponse(str(error), status_code=409,
+                                         headers={"HX-Trigger": json.dumps({"showToast": {"message": str(error)}})})
+            if not is_htmx(request):
+                return RedirectResponse("/funds", status_code=303)
+            return funds_page(request, conn, toast={"message": message})
+
     # History (in each Fund's menu): read-only, loaded into #fund-dialog. Before /funds/{id}/{kind} too.
     @app.get("/funds/{fund_id}/history", response_class=HTMLResponse)
     def fund_history(request: Request, fund_id: int):
@@ -547,7 +580,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                 return RedirectResponse("/funds", status_code=303)
             return templates.TemplateResponse(
                 request, "_funds_list.html",
-                {"funds": funds.funds(conn), "balances": funds.balances(conn)},
+                {"funds": funds.funds(conn), "archived": funds.archived_funds(conn), "balances": funds.balances(conn)},
                 headers={"HX-Trigger": json.dumps({"showToast": {"message": message, "brief": True}})})
 
     # The banners under the navbar (base.html includes _notices.html in #notices).
