@@ -14,6 +14,8 @@ from financeer.app import create_app
 from tests.actions import category_id, set_category
 from tests.conftest import FAKE_ACCESS_TOKEN, NOW
 from tests.html import row, rows
+from tests.test_fund_contributions import balance
+from tests.test_fund_notices import banners
 
 MIGRATIONS = Path(__file__).resolve().parent.parent / "financeer" / "migrations"
 
@@ -135,3 +137,39 @@ def test_funds_arriving_keep_every_category_budget_transaction_and_change(db_pat
     assert "CORNER CAFE" in saved and "Dining out" in saved
     assert "$150.00" in budget
     assert created.status_code in (200, 303)
+
+
+def test_charges_already_in_a_fund_keep_the_moment_the_owner_put_them_there(db_path, fake_plaid):
+    """The production case (Dec 2026): Fund "Christmas" created 17:28, $500 at
+    17:53, then the owner put an older $32.66 charge in it at 18:10. Before
+    0021 the walk placed that charge at the Fund's creation, when it had $0."""
+    old_database(db_path, [1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20], recorded_as="table")
+    with sqlite3.connect(db_path) as conn:
+        fund = conn.execute("INSERT INTO categories (name, type, fund_target_cents) "
+                            "VALUES ('Christmas', 'fund', 100000)").lastrowid
+        conn.executemany("INSERT INTO fund_entries (fund_id, kind, amount_cents, at) VALUES (?, ?, ?, ?)",
+                         [(fund, "target", 100000, "2026-12-12T17:28:00.000000"),
+                          (fund, "contribution", 50000, "2026-12-12T17:53:00.000000")])
+        tx = ("INSERT INTO transactions (plaid_id, pending_plaid_id, date, amount_cents, name, pending, matching_key,"
+              " category_id, category_set_individually, seen_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)")
+        # Put in by hand at 18:10, from before seen_at existed.
+        conn.execute(tx, ("cvs", None, "2026-12-10", -3266, "CVS", "CVS", fund, 1, None))
+        # Put in by hand at 18:12 while pending; posted since (the change names the pending one).
+        conn.execute(tx, ("posted", "hold", "2026-12-11", -1000, "TARGET", "TARGET", fund, 1,
+                          "2026-12-12T09:00:00.000000"))
+        # Synced into the Fund by a saved categorization at 17:40, before the contribution.
+        conn.execute(tx, ("auto", None, "2026-12-12", -500, "JIFFY", "JIFFY", fund, 0,
+                          "2026-12-12T17:40:00.000000"))
+        for change_id, plaid_id, made_at in [(1, "cvs", "2026-12-12T18:10:00"), (2, "hold", "2026-12-12T18:12:00")]:
+            conn.execute("INSERT INTO changes (id, kind, made_at, category_id, category_name) "
+                         "VALUES (?, 'single', ?, ?, 'Christmas')", (change_id, made_at, fund))
+            conn.execute("INSERT INTO change_prior_states VALUES (?, ?, NULL, 0)", (change_id, plaid_id))
+
+    with started(db_path, fake_plaid) as client:
+        christmas = balance(client, "Christmas")
+        overspent = banners(client)
+
+    # The two put in by hand come out of the $500; the synced one keeps its place
+    # before it, where it was more than the Fund held ($0) and came out of Available.
+    assert christmas == "$457.34"
+    assert [b["title"] for b in overspent] == ["Christmas was overspent by $5.00."]

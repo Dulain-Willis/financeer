@@ -13,6 +13,7 @@ A transaction's category comes from one of these, highest precedence first:
 """
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime
 
 from financeer import db
 
@@ -175,24 +176,49 @@ def _category(conn: sqlite3.Connection, category_id: int) -> sqlite3.Row:
 
 # --- a single transaction's category and note ------------------------------
 
-def set_category(conn: sqlite3.Connection, plaid_id: str, category_id: int) -> str:
+def set_category(conn: sqlite3.Connection, plaid_id: str, category_id: int, now: datetime) -> str:
     """The owner picks a category for one transaction: it is set individually,
     so nothing will overwrite it later. Returns the category's name."""
     category = _category(conn, category_id)
     _transaction(conn, plaid_id)
     with db.transaction(conn):
-        conn.execute("UPDATE transactions SET category_id = ?, category_set_individually = 1 WHERE plaid_id = ?",
-                     (category_id, plaid_id))
+        set_categories(conn, [(plaid_id, category_id)], now, individually=True)
     return category["name"]
 
 
-def set_new_category(conn: sqlite3.Connection, plaid_id: str, name: str, type: str,
+def set_categories(conn: sqlite3.Connection, categories: list[tuple[str, int | None]], now: datetime,
+                    individually: bool | None = None) -> None:
+    """Give each transaction ([(plaid_id, category id or None)]) its category: the
+    one place a category is set on a transaction (Undo only puts back a prior
+    state). `individually` sets the set-individually flag too; None leaves it.
+
+    It also keeps when the transaction was put in its Fund (fund_assigned_at,
+    where the Funds walk places it at the earliest): `now` when its category
+    becomes a Fund or changes to another Fund, unchanged while it stays in the
+    same category, and none once it is in no Fund."""
+    conn.executemany(
+        """
+        UPDATE transactions SET
+            fund_assigned_at = CASE
+                WHEN category_id IS :category_id THEN fund_assigned_at
+                WHEN (SELECT type FROM categories WHERE id = :category_id) = :fund THEN :now
+                ELSE NULL END,
+            category_id = :category_id,
+            category_set_individually = COALESCE(:individually, category_set_individually)
+        WHERE plaid_id = :plaid_id
+        """,
+        [{"plaid_id": plaid_id, "category_id": category_id, "now": now.isoformat(timespec="microseconds"),
+          "fund": FUND, "individually": None if individually is None else int(individually)}
+         for plaid_id, category_id in categories])
+
+
+def set_new_category(conn: sqlite3.Connection, plaid_id: str, name: str, type: str, now: datetime,
                      group: str = "", new_group_name: str = "") -> str:
     """"+ Add category" in a transaction's dropdown: add the category and set it
     on that transaction, together. Returns the category's name."""
     _transaction(conn, plaid_id)
     with db.transaction(conn):
-        return set_category(conn, plaid_id, add_category(conn, name, type, group, new_group_name))
+        return set_category(conn, plaid_id, add_category(conn, name, type, group, new_group_name), now)
 
 
 def set_note(conn: sqlite3.Connection, plaid_id: str, note: str) -> None:
@@ -231,7 +257,7 @@ def suggestion_choice(conn: sqlite3.Connection, primary: str | None, detailed: s
     return SuggestionChoice(name, INCOME if primary in INCOME_SUGGESTIONS else SPENDING, bool(existing))
 
 
-def use_suggestion(conn: sqlite3.Connection, plaid_id: str) -> str:
+def use_suggestion(conn: sqlite3.Connection, plaid_id: str, now: datetime) -> str:
     """The owner confirms Plaid's suggestion: set that category (adding it if
     needed), as if picked from the dropdown. Returns the category's name."""
     tx = _transaction(conn, plaid_id)
@@ -241,7 +267,7 @@ def use_suggestion(conn: sqlite3.Connection, plaid_id: str) -> str:
     existing = conn.execute("SELECT id FROM categories WHERE lower(name) = lower(?)", (choice.name,)).fetchone()
     with db.transaction(conn):
         category_id = existing["id"] if existing else add_category(conn, choice.name, choice.type)
-        return set_category(conn, plaid_id, category_id)
+        return set_category(conn, plaid_id, category_id, now)
 
 
 def _transaction(conn: sqlite3.Connection, plaid_id: str) -> sqlite3.Row:
@@ -482,6 +508,7 @@ class PriorState:
     plaid_id: str
     category_id: int | None
     category_set_individually: bool
+    fund_assigned_at: str | None  # when it was put in its Fund (None: in no Fund)
 
 
 @dataclass(frozen=True)
@@ -537,7 +564,7 @@ def scope_step(conn: sqlite3.Connection, plaid_id: str, category_id: int | None 
     )
 
 
-def apply_to_matching(conn: sqlite3.Connection, plaid_id: str, category_id: int) -> BulkChange:
+def apply_to_matching(conn: sqlite3.Connection, plaid_id: str, category_id: int, now: datetime) -> BulkChange:
     """"Also apply to the N others like it": save `category_id` for the
     transaction's matching key and set it on that transaction and on every
     other one with the key that was not set individually. One database
@@ -556,15 +583,13 @@ def apply_to_matching(conn: sqlite3.Connection, plaid_id: str, category_id: int)
         else:
             saved_id = conn.execute("INSERT INTO saved_categorizations (matching_key, category_id) VALUES (?, ?)",
                                     (key, category_id)).lastrowid
-        conn.executemany(
-            "UPDATE transactions SET category_id = ?, category_set_individually = 0 WHERE plaid_id = ?",
-            [(category_id, t["plaid_id"]) for t in targets])
+        set_categories(conn, [(t["plaid_id"], category_id) for t in targets], now, individually=False)
     return BulkChange(
         category_id=category_id, category_name=category["name"], matching_key=key,
         saved_categorization_id=saved_id,
         previous_saved_category_id=existing["category_id"] if existing else None,
-        changed=[PriorState(t["plaid_id"], t["category_id"], bool(t["category_set_individually"]))
-                 for t in targets],
+        changed=[PriorState(t["plaid_id"], t["category_id"], bool(t["category_set_individually"]),
+                            t["fund_assigned_at"]) for t in targets],
     )
 
 
@@ -578,28 +603,29 @@ def _matching_targets(conn: sqlite3.Connection, tx: sqlite3.Row) -> list[sqlite3
     return [tx] + [r for r in _others_with_key(conn, tx) if not r["category_set_individually"]]
 
 
-def apply_new_to_matching(conn: sqlite3.Connection, plaid_id: str, name: str, type: str,
+def apply_new_to_matching(conn: sqlite3.Connection, plaid_id: str, name: str, type: str, now: datetime,
                           group: str = "", new_group_name: str = "") -> BulkChange:
     """"+ Add category" followed by "Also apply": add the category, then apply it, together."""
     _transaction(conn, plaid_id)
     with db.transaction(conn):
-        return apply_to_matching(conn, plaid_id, add_category(conn, name, type, group, new_group_name))
+        return apply_to_matching(conn, plaid_id, add_category(conn, name, type, group, new_group_name), now)
 
 
-def apply_saved_categorization(conn: sqlite3.Connection, plaid_id: str) -> None:
-    """For sync: give a transaction that has no category the saved
+def apply_saved_categorization(conn: sqlite3.Connection, plaid_id: str, now: datetime) -> None:
+    """For sync, at `now`: give a transaction that has no category the saved
     categorization for its matching key, if there is one and its category is
     not archived. Runs inside the caller's database transaction."""
-    conn.execute(
+    saved = conn.execute(
         """
-        UPDATE transactions
-        SET category_id = (SELECT s.category_id FROM saved_categorizations s
-                           JOIN categories c ON c.id = s.category_id
-                           WHERE s.matching_key = transactions.matching_key AND c.archived = 0)
-        WHERE plaid_id = ? AND category_id IS NULL AND category_set_individually = 0
+        SELECT s.category_id FROM transactions t
+        JOIN saved_categorizations s ON s.matching_key = t.matching_key
+        JOIN categories c ON c.id = s.category_id
+        WHERE t.plaid_id = ? AND t.category_id IS NULL AND t.category_set_individually = 0 AND c.archived = 0
         """,
         (plaid_id,),
-    )
+    ).fetchone()
+    if saved:
+        set_categories(conn, [(plaid_id, saved["category_id"])], now)
 
 
 def saved_categorizations(conn: sqlite3.Connection) -> list[SavedCategorization]:
