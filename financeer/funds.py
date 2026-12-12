@@ -27,7 +27,7 @@ table) and, from ticket #26, the transactions in the Fund. See "The walk" below.
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from financeer import categorization, checking, db, money
 from financeer.categorization import FUND, CategoryError, NotFound
@@ -137,6 +137,71 @@ def available(conn: sqlite3.Connection) -> int | None:
     None until a Checking balance has been read."""
     split = balances(conn)
     return None if split is None else split.available_cents
+
+
+# ---- per-month activity ------------------------------------------------------------
+#
+# The Budget page's Funds section: what each Fund did in one calendar month,
+# read from the walk at the month's two edges plus the events in between.
+
+_END_OF_DAY = "T23:59:59.999999"  # a day's last moment (where `_history` counts its transactions)
+
+@dataclass(frozen=True)
+class FundMonth:
+    """One Fund's activity in one month."""
+    id: int
+    name: str
+    archived: bool
+    target_cents: int  # the Fund target in effect at the end of the month
+    start_cents: int  # the balance when the month began
+    added_cents: int  # contributions and monthly contributions minus withdrawals (negative: more withdrawn)
+    spent_cents: int  # transactions in the Fund, net of refunds (negative: more refunded than spent)
+    end_cents: int  # the balance at the end of the month (now, for the current month)
+    overspent_cents: int  # how much of the month's spending the Fund couldn't cover: it came out of Available
+
+    @property
+    def full(self) -> bool:
+        return self.end_cents >= self.target_cents
+
+    @property
+    def percent(self) -> int:
+        """Progress toward the target at the end of the month, 0-100."""
+        return max(0, min(100, self.end_cents * 100 // self.target_cents))
+
+
+def month_activity(conn: sqlite3.Connection, month: str) -> list[FundMonth]:
+    """Each Fund's activity in `month` ("YYYY-MM"), in creation order: every
+    Fund that existed by the month's end and is not archived, plus an archived
+    one that had activity that month."""
+    first = date.fromisoformat(month + "-01")
+    next_first = (first + timedelta(days=32)).replace(day=1)
+    until = (next_first - timedelta(days=1)).isoformat() + _END_OF_DAY  # the month's last moment
+    steps: list[_Step] = []
+    end = _walk(conn, until, steps=steps)
+    seen: dict[int, dict] = {}  # fund id -> what its steps add up to
+    for step in steps:
+        event = step.event
+        fund = seen.setdefault(event.fund_id, {"start": 0, "added": 0, "spent": 0, "over": 0, "active": False})
+        if event.at < first.isoformat():
+            fund["start"] = step.balance_after_cents
+            continue
+        fund["active"] = fund["active"] or event.kind != TARGET
+        if event.kind in (CONTRIBUTION, MONTHLY):
+            fund["added"] += event.cents
+        elif event.kind == WITHDRAWAL:
+            fund["added"] -= event.cents
+        elif event.kind == TRANSACTION:
+            fund["spent"] -= event.cents
+        fund["over"] += step.below_zero_cents
+    shown = []
+    for r in conn.execute("SELECT id, name, archived FROM categories WHERE type = ? ORDER BY id", (FUND,)):
+        fund = seen.get(r["id"])
+        if fund is None or (r["archived"] and not fund["active"]):
+            continue
+        state = end[r["id"]]
+        shown.append(FundMonth(r["id"], r["name"], bool(r["archived"]), state.target_cents, fund["start"],
+                               fund["added"], fund["spent"], state.balance_cents, fund["over"]))
+    return shown
 
 
 # ---- history ---------------------------------------------------------------------

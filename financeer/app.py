@@ -160,6 +160,7 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
                 "budget": budget.month_budget(conn, month),
                 # Only today's balance is known, so past months show no Checking or Available.
                 "balances": funds.balances(conn) if month == current_month() else None,
+                "fund_months": funds.month_activity(conn, month),
                 "past_month": month != current_month()})
 
     @app.exception_handler(NotFound)

@@ -1,0 +1,38 @@
+{# The Budget page's Funds section as a table (the default layout): one row per funds.FundMonth in
+   `fund_months`; `past_month` picks the end column's label. #}
+{% macro signed(cents, plus) -%}
+{%- if not cents %}<span class="text-muted">&mdash;</span>
+{%- elif (cents > 0) == plus %}+{{ cents | abs | dollars }}
+{%- else %}&minus;{{ cents | abs | dollars }}{% endif -%}
+{%- endmacro %}
+<div class="card">
+  <table class="table mb-0 align-middle">
+    <thead><tr><th>Fund</th><th class="text-end">Start of month</th><th class="text-end">Added</th>
+      <th class="text-end">Spent</th><th class="text-end" data-field="end-label">{{ "End of month" if past_month else "Now" }}</th>
+      <th style="width:22%">Toward target</th></tr></thead>
+    <tbody>
+      {% for f in fund_months %}
+      <tr data-row="month-fund-{{ f.id }}">
+        <td><span data-field="name">{{ f.name }}</span>
+          {%- if f.archived %} <span class="text-muted small">(archived)</span>{% endif %}
+          {%- if f.overspent_cents %} <span class="badge text-bg-warning" data-field="badge">overspent</span>{% endif %}
+          {%- if f.full %} <span class="badge text-bg-success" data-field="full">Full</span>{% endif %}
+          {%- if f.overspent_cents %}
+          <div class="small text-muted" data-field="overspent">{{ f.overspent_cents | dollars }} more than the fund had came out of Available</div>
+          {%- endif %}</td>
+        <td class="text-end amount" data-field="start">{{ f.start_cents | dollars }}</td>
+        <td class="text-end amount{% if f.added_cents > 0 %} text-success{% endif %}" data-field="added">{{ signed(f.added_cents, true) }}</td>
+        <td class="text-end amount" data-field="spent">{{ signed(f.spent_cents, false) }}</td>
+        <td class="text-end amount fw-bold" data-field="end">{{ f.end_cents | dollars }}</td>
+        <td>
+          <div class="progress fund" role="progressbar" aria-label="Toward target" aria-valuenow="{{ f.percent }}"
+               aria-valuemin="0" aria-valuemax="100">
+            <div class="progress-bar {{ 'bar-full' if f.full else 'bar-fund' }}" style="width:{{ f.percent }}%"></div>
+          </div>
+          <div class="small text-muted" data-field="target">of {{ f.target_cents | dollars }}</div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
