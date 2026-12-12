@@ -480,6 +480,10 @@ class NoticeAnswer:
     value: str  # what the button posts as `answer`
     label: str
     style: str  # Bootstrap button classes, like "btn-warning"
+    # A button that opens a dialog instead of answering: the dialog's HTML comes
+    # from this URL (into the base page's #notice-dialog), and the dialog's form
+    # posts the real answer (one of Notice.dialog_answers) to POST /notices.
+    dialog_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -492,6 +496,7 @@ class Notice:
     title: str  # the bold first sentence
     detail: str
     answers: tuple[NoticeAnswer, ...]
+    dialog_answers: tuple[str, ...] = ()  # answers posted by a dialog (see NoticeAnswer.dialog_url)
 
     @property
     def id(self) -> str:
@@ -505,7 +510,8 @@ class NoticeChanged(FundError):
 @dataclass(frozen=True)
 class _NoticeKind:
     find: Callable[[sqlite3.Connection], list[Notice]]
-    answer: Callable[[sqlite3.Connection, Notice, str, datetime], str]
+    answer: Callable[..., str]  # (conn, notice, answer, now), plus `fields` when takes_fields
+    takes_fields: bool = False  # a dialog posts more than the answer: the rest of its form goes to `answer`
 
 
 def notices(conn: sqlite3.Connection) -> list[Notice]:
@@ -513,15 +519,21 @@ def notices(conn: sqlite3.Connection) -> list[Notice]:
     return [notice for kind in _NOTICE_KINDS.values() for notice in kind.find(conn)]
 
 
-def answer_notice(conn: sqlite3.Connection, kind: str, key: str, answer: str, now: datetime) -> str:
-    """The owner clicked `answer` on the banner (`kind`, `key`). Returns the
-    toast's message. Raises NoticeChanged, changing nothing, when that notice is
-    no longer open as the owner saw it, or does not offer that answer."""
+def answer_notice(conn: sqlite3.Connection, kind: str, key: str, answer: str, now: datetime,
+                  fields: Mapping[str, str] | None = None) -> str:
+    """The owner clicked `answer` on the banner (`kind`, `key`), or in its dialog
+    (whose other form fields are `fields`). Returns the toast's message. Raises
+    NoticeChanged, changing nothing, when that notice is no longer open as the
+    owner saw it, or does not offer that answer; a kind's own FundError (a
+    dialog's refused input) changes nothing either."""
     with db.transaction(conn):
         found = _NOTICE_KINDS.get(kind)
         notice = next((n for n in found.find(conn) if n.key == key), None) if found else None
-        if notice is None or answer not in {a.value for a in notice.answers}:
+        offered = {a.value for a in notice.answers if not a.dialog_url} | set(notice.dialog_answers) if notice else set()
+        if answer not in offered:
             raise NoticeChanged("That notice changed since you saw it. Here it is as it is now.")
+        if found.takes_fields:
+            return found.answer(conn, notice, answer, now, fields or {})
         return found.answer(conn, notice, answer, now)
 
 
@@ -557,9 +569,96 @@ def _acknowledge_overspent(conn: sqlite3.Connection, notice: Notice, answer: str
     return f"Noted: {money.unsigned(cents)} came out of Available for {name}."
 
 
-# Banner order. #33 (short on the 1st), #31 (Available is negative) and #30
-# (over target without you) add their kinds here.
+# "Short on the 1st" (#33): this month's Monthly fund contributions didn't go
+# through because Available couldn't cover them all (a "waiting" monthly run).
+# One banner per waiting month, saying what the record says (what was due and
+# Available on the 1st), so its key is the month. Decide opens a dialog: skip
+# the month, or set each Fund's amount (see `short_split`).
+SHORT = "short"
+DECIDE = "decide"  # the banner's button: opens the dialog
+SKIP = "skip"  # the dialog's answers
+SPLIT = "split"
+
+
+@dataclass(frozen=True)
+class SplitLine:
+    """One Fund in the short-on-the-1st dialog."""
+    fund: Fund
+    usual_cents: int  # its Monthly fund contribution
+    prefill_cents: int  # what the 1st would have set aside: the monthly amount, up to the target
+    typed: str | None = None  # what the owner typed (a refused split shown again)
+
+
+@dataclass(frozen=True)
+class ShortSplit:
+    """The short-on-the-1st dialog for one waiting month."""
+    month: str  # "YYYY-MM", the notice's key
+    month_name: str
+    available_cents: int  # Available now: the split can't be more
+    lines: tuple[SplitLine, ...]
+
+
+def _month_name(month: str) -> str:
+    return date.fromisoformat(f"{month}-01").strftime("%B")
+
+
+def _short_notices(conn: sqlite3.Connection) -> list[Notice]:
+    return [Notice(SHORT, r["month"], "warning", "bi-calendar-x",
+                   f"{_month_name(r['month'])}'s monthly fund contributions didn't go through.",
+                   f"{money.unsigned(r['due_cents'])} was due but only {money.unsigned(r['available_cents'])}"
+                   " is Available, so nothing was set aside.",
+                   (NoticeAnswer(DECIDE, "Decide", "btn-warning", dialog_url=f"/notices/short/{r['month']}"),),
+                   dialog_answers=(SKIP, SPLIT))
+            for r in conn.execute("SELECT month, due_cents, available_cents FROM monthly_runs"
+                                  " WHERE status = ? ORDER BY month", (RUN_WAITING,))]
+
+
+def short_split(conn: sqlite3.Connection, month: str, typed: Mapping[str, str] | None = None) -> ShortSplit:
+    """The Decide dialog for a waiting `month`: each Fund that was due on its 1st
+    and still has room, prefilled with its usual amount (up to its target).
+    Raises NoticeChanged when that month isn't waiting for a decision."""
+    if not any(n.key == month for n in _short_notices(conn)):
+        raise NoticeChanged("That month was already decided.")
+    by_id = {f.id: f for f in funds(conn)}
+    lines = tuple(SplitLine(by_id[fund_id], by_id[fund_id].monthly_cents, cents,
+                            None if typed is None else typed.get(f"amount-{fund_id}", ""))
+                  for fund_id, cents in _monthly_due(conn, f"{month}-01T00:00:00").items())
+    return ShortSplit(month, _month_name(month), available(conn) or 0, lines)
+
+
+def _answer_short(conn: sqlite3.Connection, notice: Notice, answer: str, now: datetime,
+                  fields: Mapping[str, str]) -> str:
+    month, name = notice.key, _month_name(notice.key)
+    if answer == SKIP:
+        conn.execute("UPDATE monthly_runs SET status = ? WHERE month = ?", (RUN_SKIPPED, month))
+        return f"Skipped {name}'s fund contributions."
+    split = short_split(conn, month)
+    amounts = {}
+    for line in split.lines:
+        cents = _amount(fields.get(f"amount-{line.fund.id}", ""),
+                        f"Enter an amount for {line.fund.name}, like 50.00, or leave it empty.") or 0
+        if cents > line.fund.room_cents:
+            raise FundError(f"{line.fund.name} has room for only {money.unsigned(line.fund.room_cents)}"
+                            " before its target.")
+        amounts[line.fund.id] = cents
+    total = sum(amounts.values())
+    free = available(conn)
+    if free is None or total > free:
+        raise FundError(f"That's {money.unsigned(total)}, but only {money.unsigned(max(free or 0, 0))}"
+                        " is Available: lower some amounts.")
+    for fund_id, cents in amounts.items():
+        if cents:
+            _record(conn, fund_id, MONTHLY, cents, now)
+    conn.execute("UPDATE monthly_runs SET status = ? WHERE month = ?", (RUN_DONE, month))
+    if not total:
+        return f"Nothing set aside for {name}."
+    return f"Set aside {money.unsigned(total)} in funds for {name}."
+
+
+# Banner order. #31 (Available is negative) and #30 (over target without you)
+# add their kinds here.
 _NOTICE_KINDS: dict[str, _NoticeKind] = {
+    SHORT: _NoticeKind(_short_notices, _answer_short, takes_fields=True),
     OVERSPENT: _NoticeKind(_overspent_notices, _acknowledge_overspent),
 }
 
