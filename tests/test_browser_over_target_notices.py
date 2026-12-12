@@ -4,6 +4,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
+from tests.conftest import both_funds_layouts  # noqa: F401  (every test runs in both Funds layouts)
 from tests.test_fund_past_target_changes import app  # noqa: F401  (a clock that ticks on every reading)
 
 SHOTS = Path("/home/dulain/projects/financeer-wt/notes/shots/t30")

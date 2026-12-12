@@ -12,6 +12,7 @@ import json
 
 from tests.test_fund_contributions import balance, cards, target, toast
 from tests.test_fund_notices import banners, answer
+from tests.conftest import both_funds_layouts  # noqa: F401  (every test runs in both Funds layouts)
 from tests.test_fund_past_target_changes import (  # noqa: F401  (app: a clock that ticks on every reading)
     a_full_car_fund, a_refilled_car_fund_with_a_charge, a_refund, app, choose)
 
