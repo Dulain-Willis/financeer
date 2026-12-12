@@ -196,6 +196,10 @@ class FundMonth:
     spent_cents: int  # transactions in the Fund, net of refunds (negative: more refunded than spent)
     end_cents: int  # the balance at the end of the month (now, for the current month)
     overspent_cents: int  # how much of the month's spending the Fund couldn't cover: it came out of Available
+    # How much of the month's refunds (or other money in) stayed in Available because the Fund
+    # was at its target (#29). start + added - spent + overspent - held_at_target = end
+    # (a lowered target trims the balance too).
+    held_at_target_cents: int = 0
 
     @property
     def full(self) -> bool:
@@ -221,7 +225,8 @@ def month_activity(conn: sqlite3.Connection, month: str) -> list[FundMonth]:
     seen: dict[int, dict] = {}  # fund id -> what its steps add up to
     for step in steps:
         event = step.event
-        fund = seen.setdefault(event.fund_id, {"start": 0, "added": 0, "spent": 0, "over": 0, "active": False})
+        fund = seen.setdefault(event.fund_id, {"start": 0, "added": 0, "spent": 0, "over": 0, "held": 0,
+                                                     "active": False})
         if event.at < first.isoformat():
             fund["start"] = step.balance_after_cents
             continue
@@ -235,6 +240,7 @@ def month_activity(conn: sqlite3.Connection, month: str) -> list[FundMonth]:
         elif event.kind == TRANSACTION:
             fund["spent"] -= event.cents
         fund["over"] += step.below_zero_cents
+        fund["held"] += step.past_target_cents
     shown = []
     for r in conn.execute("SELECT id, name FROM categories WHERE type = ? ORDER BY id", (FUND,)):
         fund = seen.get(r["id"])
@@ -242,7 +248,7 @@ def month_activity(conn: sqlite3.Connection, month: str) -> list[FundMonth]:
         if fund is None or (state.archived and not fund["active"]):
             continue
         shown.append(FundMonth(r["id"], r["name"], state.archived, state.target_cents, fund["start"],
-                               fund["added"], fund["spent"], state.balance_cents, fund["over"]))
+                               fund["added"], fund["spent"], state.balance_cents, fund["over"], fund["held"]))
     return shown
 
 
@@ -301,6 +307,9 @@ def history(conn: sqlite3.Connection, fund_id: int, now: datetime) -> list[Histo
         if step.below_zero_cents:
             lines.append(HistoryLine(day, f"{name} only had {money.unsigned(step.balance_before_cents)}, so "
                                           f"{money.unsigned(step.below_zero_cents)} came out of Available", None, note=True))
+        if step.past_target_cents:
+            lines.append(HistoryLine(day, f"{name} was at its target, so {money.unsigned(step.past_target_cents)} "
+                                          "stayed in Available", None, note=True))
     # Newest first; a note stays under its line.
     grouped = []
     for line in lines:
