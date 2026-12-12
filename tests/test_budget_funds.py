@@ -17,6 +17,7 @@ from tests.conftest import FAKE_ACCESS_TOKEN
 from tests.html import row, rows
 from tests.test_daily import Clock
 from tests.test_fund_contributions import contribute, new_fund, withdraw
+from tests.conftest import both_funds_layouts, use_funds_layout  # noqa: F401  (every test runs in both Funds layouts)
 
 
 @pytest.fixture
@@ -25,11 +26,12 @@ def clock():
 
 
 @pytest.fixture
-def client(db_path, fake_plaid, clock):
+def client(db_path, fake_plaid, clock, funds_layout):
     """Synced history from October, Checking at $2,000, the clock on Oct 20."""
     fake_plaid.set_checking_balance("2000.00")
     fake_plaid.add("rent", date="2026-10-15", amount="1200", name="RENT")
     app = create_app(db_path=db_path, plaid=fake_plaid, access_token=FAKE_ACCESS_TOKEN, clock=clock)
+    use_funds_layout(db_path, funds_layout)
     with TestClient(app) as c:
         c.post("/sync")
         yield c
@@ -40,7 +42,9 @@ def funds_section(client, month: str) -> list[dict]:
 
 
 def section_row(client, month: str, name: str) -> dict:
-    return next(r for r in funds_section(client, month) if r["name"] == name)
+    found = next(r for r in funds_section(client, month) if r["name"] == name)
+    # The cards leave out a zero Added or Spent; the table shows a dash.
+    return {"added": "\u2014", "spent": "\u2014", **found}
 
 
 def overspend_ok(client, plaid_id: str, name: str):
@@ -69,7 +73,10 @@ def test_the_section_shows_start_added_spent_and_end_for_the_month(client, fake_
 
 
 def end_label(client, month: str) -> str:
-    return row(client.get(f"/?month={month}").text, "budget-funds")["end-label"]
+    """The end column's header in the table; each card's label under its end amount."""
+    page = client.get(f"/?month={month}").text
+    section = row(page, "budget-funds")
+    return section.get("end-label") or funds_section(client, month)[0]["end-label"]
 
 
 def test_the_current_month_says_now_and_past_months_say_end_of_month(client, fake_plaid, clock):

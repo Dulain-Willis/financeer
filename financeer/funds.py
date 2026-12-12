@@ -16,8 +16,9 @@ Its interface, as the spec grows it:
   every Fund it touches: below $0 or past its target, and by how much),
   `Overspend` and `confirm_overspends` (#27), `check_past_target` and
   `answer_past_target` (#29);
-- notices: `notices` (the open banners), `answer_notice`, and for "Available is
-  negative" `cover_choices`, `cover_preview`, `cover` and `watch_available`;
+- notices: `notices` (the open banners), `answer_notice` and `answer_moves_money`,
+  and for "Available is negative" `cover_choices`, `cover_preview`, `cover` and
+  `watch_available`;
 - commands: `create`, `contribute`, `withdraw`, `undo`, `change_settings`
   (with `target_preview` for its warning), `archive`, `restore`, `delete`
   (with `archived_funds` for the Archived section). Each validates what the owner
@@ -627,24 +628,33 @@ _ALL = 1 << 62  # an answer that covers any amount (while previewing "raise the 
 def _with_raise(conn: sqlite3.Connection, moves: Mapping[str, int | None], effect: FundEffect,
                 before: _State, after: _State) -> FundEffect:
     """`effect` with what the over-target question needs: the overflowing events
-    each answer would cover, and where "Raise the target" would leave the Fund.
-    Raising is replayed one round at a time, as a raised target can let a later
-    event go past it too."""
-    new = tuple(k for k, cents in after.past_target.items() if cents > before.past_target.get(k, 0))
+    each answer would cover, and where "Raise the target" would leave the Fund."""
+    fit_events, raise_events, raised = _answer_events(conn, effect.fund_id, after, before.past_target, moves)
+    return replace(effect, target_cents=before.target_cents, raised_target_cents=raised.target_cents,
+                   raised_balance_cents=raised.balance_cents, fit_events=fit_events, raise_events=raise_events)
+
+
+def _answer_events(conn: sqlite3.Connection, fund_id: int, after: _State, before: Mapping[str, int],
+                   moves: Mapping[str, int | None] | None = None
+                   ) -> tuple[tuple[tuple[str, int], ...], tuple[tuple[str, int], ...], _State]:
+    """For the events that take a Fund past its target with no answer in `after`
+    (beyond what `before` already had unanswered): the (event key, cents) rows
+    "keep it at the target" and "raise the target" would record, and the Fund's
+    state with the target raised. Raising is replayed one round at a time, as a
+    raised target can let a later event go past it too."""
+    new = tuple(k for k, cents in after.past_target.items() if cents > before.get(k, 0))
     answers = _answers(conn)
     raised, raise_events = after, ()
     while True:
         more = tuple(k for k, cents in raised.past_target.items()
-                     if cents > before.past_target.get(k, 0) and k not in raise_events)
+                     if cents > before.get(k, 0) and k not in raise_events)
         if not more:
             break
         raise_events += more
         raised = _walk(conn, moves=moves,
-                       answers=answers | {(effect.fund_id, k): (RAISE, _ALL) for k in raise_events})[effect.fund_id]
-    return replace(effect, target_cents=before.target_cents, raised_target_cents=raised.target_cents,
-                   raised_balance_cents=raised.balance_cents,
-                   fit_events=tuple((k, after.over_target[k]) for k in new),
-                   raise_events=tuple((k, raised.over_target[k]) for k in raise_events))
+                       answers=answers | {(fund_id, k): (RAISE, _ALL) for k in raise_events})[fund_id]
+    return (tuple((k, after.over_target[k]) for k in new),
+            tuple((k, raised.over_target[k]) for k in raise_events), raised)
 
 
 class ChangePastTarget(Exception):
@@ -676,11 +686,17 @@ def answer_past_target(conn: sqlite3.Connection, effects: list[FundEffect], answ
     """Record the owner's answer for each Fund a change takes past its target
     (from `check_past_target`). Runs inside the caller's database transaction,
     together with the change itself."""
-    rows = [(e.fund_id, event, answer, cents, now.isoformat(timespec="microseconds"))
-            for e in effects for event, cents in (e.raise_events if answer == RAISE else e.fit_events)]
+    for e in effects:
+        _record_answers(conn, e.fund_id, e.raise_events if answer == RAISE else e.fit_events, answer, now)
+
+
+def _record_answers(conn: sqlite3.Connection, fund_id: int, events: tuple[tuple[str, int], ...], answer: str,
+                    now: datetime) -> None:
+    """Record `answer` (FIT or RAISE) for each (event key, cents past the target) of a Fund."""
     conn.executemany("INSERT INTO fund_answers (fund_id, event, answer, cents, answered_at) VALUES (?, ?, ?, ?, ?)"
                      " ON CONFLICT (fund_id, event) DO UPDATE SET answer = excluded.answer,"
-                     " cents = excluded.cents, answered_at = excluded.answered_at", rows)
+                     " cents = excluded.cents, answered_at = excluded.answered_at",
+                     [(fund_id, event, answer, cents, _iso(now)) for event, cents in events])
 
 
 def transaction_posted(conn: sqlite3.Connection, pending_id: str, posted_id: str) -> None:
@@ -784,11 +800,18 @@ class _NoticeKind:
     find: Callable[[sqlite3.Connection], list[Notice]]
     answer: Callable[..., str]  # (conn, notice, answer, now), plus `fields` when takes_fields
     takes_fields: bool = False  # a dialog posts more than the answer: the rest of its form goes to `answer`
+    moves_money: frozenset[str] = frozenset()  # answers that move money: the page reloads for its numbers
 
 
 def notices(conn: sqlite3.Connection) -> list[Notice]:
     """Every open notice, in banner order."""
     return [notice for kind in _NOTICE_KINDS.values() for notice in kind.find(conn)]
+
+
+def answer_moves_money(kind: str, answer: str) -> bool:
+    """Whether that answer moves money (so every number on the page changes), not just the banners."""
+    found = _NOTICE_KINDS.get(kind)
+    return bool(found) and answer in found.moves_money
 
 
 def answer_notice(conn: sqlite3.Connection, kind: str, key: str, answer: str, now: datetime,
@@ -927,6 +950,61 @@ def _answer_short(conn: sqlite3.Connection, notice: Notice, answer: str, now: da
     return f"Set aside {money.unsigned(total)} in funds for {name}."
 
 
+# "Over a target without you" (#30): something the owner wasn't there for (a
+# saved categorization during sync, the bank removing a charge, an Undo) took
+# a Fund past its target. The walk held it at the target and left the rest in
+# Available, with no recorded answer (`_State.past_target`). One banner per
+# Fund, for all its unanswered money; its key is the Fund, the amount and the
+# target, so the "Raise target to $Y" it shows is exactly what gets recorded.
+# The answers are the over-target question's (fund_answers rows, as #29's popup).
+OVER_TARGET = "target"
+KEEP = "keep"  # "Keep it in Available": recorded as FIT
+
+
+def _target_notices(conn: sqlite3.Connection) -> list[Notice]:
+    walked = _walk(conn)
+    found = []
+    for r in conn.execute("SELECT id, name FROM categories WHERE type = ? AND archived = 0 ORDER BY id", (FUND,)):
+        state = walked[r["id"]]
+        if not state.past_target_cents:
+            continue
+        name, cents, target = r["name"], state.past_target_cents, state.target_cents
+        raised = _answer_events(conn, r["id"], state, {})[2].target_cents
+        title = f"{name} went {money.unsigned(cents)} past its {money.unsigned(target)} target while you weren't here."
+        [event_key] = state.past_target if len(state.past_target) == 1 else [None]
+        refund = _refund_cents(conn, event_key)
+        if refund == cents:
+            title = (f"A {money.unsigned(cents)} refund went into {name}, which was already at its "
+                     f"{money.unsigned(target)} target.")
+        found.append(Notice(OVER_TARGET, f"{r['id']}-{cents}-{target}", "info", "bi-arrow-up-circle", title,
+                            f"{name} is kept at {money.unsigned(target)} and the {money.unsigned(cents)} "
+                            "is in Available until you choose.",
+                            (NoticeAnswer(KEEP, "Keep it in Available", "btn-outline-dark"),
+                             NoticeAnswer(RAISE, f"Raise target to {money.unsigned(raised)}", "btn-dark"))))
+    return found
+
+
+def _refund_cents(conn: sqlite3.Connection, event_key: str | None) -> int | None:
+    """The amount of the refund an event key names (None: not a refund)."""
+    if not event_key or not event_key.startswith("t"):
+        return None
+    row = conn.execute("SELECT amount_cents FROM transactions WHERE id = ?", (int(event_key[1:]),)).fetchone()
+    return row["amount_cents"] if row and row["amount_cents"] > 0 else None
+
+
+def _answer_target(conn: sqlite3.Connection, notice: Notice, answer: str, now: datetime) -> str:
+    fund_id = int(notice.key.split("-")[0])
+    state = _walk(conn)[fund_id]
+    fit_events, raise_events, raised = _answer_events(conn, fund_id, state, {})
+    name = conn.execute("SELECT name FROM categories WHERE id = ?", (fund_id,)).fetchone()["name"]
+    if answer == RAISE:
+        _record_answers(conn, fund_id, raise_events, RAISE, now)
+        return f"{name}’s target is now {money.unsigned(raised.target_cents)}."
+    _record_answers(conn, fund_id, fit_events, FIT, now)
+    return (f"Kept {name} at {money.unsigned(state.target_cents)}; the {money.unsigned(state.past_target_cents)}"
+            " stays in Available.")
+
+
 # "Available is negative": Available is below $0 (money set aside in funds was
 # spent). "Cover from a fund" opens the cover dialog (`cover`); "Leave it"
 # hides the banner for this dip: a negative_available_left row, deleted by
@@ -1016,10 +1094,12 @@ def cover(conn: sqlite3.Connection, amounts: Mapping[int, str], now: datetime) -
     return f"Withdrew {money.unsigned(sum(wanted.values()))} into Available."
 
 
-# Banner order. #30 (over target without you) adds its kind before OVERSPENT.
+# Banner order (the mockup's): short on the 1st, Available negative, over a
+# target, overspent.
 _NOTICE_KINDS: dict[str, _NoticeKind] = {
     SHORT: _NoticeKind(_short_notices, _answer_short, takes_fields=True),
     NEGATIVE: _NoticeKind(_negative_notices, _leave_negative),
+    OVER_TARGET: _NoticeKind(_target_notices, _answer_target, moves_money=frozenset({RAISE})),
     OVERSPENT: _NoticeKind(_overspent_notices, _acknowledge_overspent),
 }
 
