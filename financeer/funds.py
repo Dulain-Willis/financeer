@@ -15,8 +15,9 @@ Its interface, as the spec grows it:
 - previews for popups: `preview` (what a proposed category change would do to
   every Fund it touches: below $0 or past its target, and by how much),
   `Overspend` and `confirm_overspends`;
-- commands: `create`, `contribute`, `withdraw`, `undo`; later change settings,
-  archive, restore, delete and answer a notice. Each validates what the owner
+- commands: `create`, `contribute`, `withdraw`, `undo`, `change_settings`
+  (with `target_preview` for its warning); later archive, restore, delete
+  and answer a notice. Each validates what the owner
   typed and raises FundError, whose message is shown to the owner.
 
 The Current fund balance is never stored. It is derived by `_walk`, which
@@ -210,6 +211,49 @@ def withdraw(conn: sqlite3.Connection, fund_id: int, amount: str, now: datetime)
             raise FundError(f"{source.name} only has {money.unsigned(source.balance_cents)}.")
         entry_id = _record(conn, fund_id, WITHDRAWAL, cents, now)
     return Moved(entry_id, f"Withdrew {money.unsigned(cents)} from {source.name} into Available.")
+
+
+def change_settings(conn: sqlite3.Connection, fund_id: int, name: str, target: str, monthly: str,
+                    now: datetime) -> str:
+    """The Fund's Settings dialog: its name, Fund target and Monthly fund
+    contribution, as typed (an empty `monthly` clears it). A target below the
+    Current fund balance sends the difference back to Available from `now` on.
+    Returns the toast's message. Raises FundError (or CategoryError for a name
+    any other category has), changing nothing."""
+    if not " ".join(name.split()):
+        raise FundError("Enter a name for the fund.")
+    target_cents = _amount(target, "Enter a target, like 1000.")
+    if target_cents is None:
+        raise FundError("Enter a target, like 1000.")
+    monthly_cents = _amount(monthly, "Enter a monthly amount, like 100, or leave it empty.")
+    with db.transaction(conn):
+        before = fund(conn, fund_id)
+        name = categorization.checked_name(conn, name, ignore_id=fund_id)
+        conn.execute("UPDATE categories SET name = ?, fund_monthly_cents = ? WHERE id = ?",
+                     (name, monthly_cents, fund_id))
+        if target_cents != before.target_cents:
+            _set_fund_target(conn, fund_id, target_cents, now)
+    message = f"Saved {name}."
+    back = _returned_by_target(before, target_cents)
+    if back:
+        message += f" {money.unsigned(back)} went back to Available."
+    return message
+
+
+def _returned_by_target(target_fund: Fund, target_cents: int | None) -> int:
+    """What a Fund target of `target_cents` would send back to Available: the
+    part of the Current fund balance above it ($0 when it is not lower)."""
+    return 0 if target_cents is None else max(0, target_fund.balance_cents - target_cents)
+
+
+def target_preview(conn: sqlite3.Connection, fund_id: int, target: str) -> int:
+    """The Settings dialog's warning while the owner types a target: what saving
+    it would send back to Available ($0 for a higher target or one not yet valid)."""
+    try:
+        cents = _amount(target, "")
+    except FundError:
+        return 0
+    return _returned_by_target(fund(conn, fund_id), cents)
 
 
 def undo(conn: sqlite3.Connection, entry_id: int) -> str:
@@ -415,7 +459,9 @@ def _monthly_due(conn: sqlite3.Connection, month_start: str) -> dict[int, int]:
 #             event with the step for its kind (`_STEPS`), giving a `_State`
 #             per Fund. `until` stops it at a moment (a month's end, #36).
 #   steps     are where the rules live: a "target" event sets the target in
-#             effect from then on; contributions add, withdrawals take away.
+#             effect from then on (one below the balance trims the balance to
+#             it: the rest goes back to Available, #25); contributions add,
+#             withdrawals take away.
 #             A transaction step stops the balance at $0 and counts the rest
 #             in `_State.below_zero_cents` / `overflows`, against Available
 #             (#27). `moves` replays it with proposed categories (`preview`). #29/#30 make it
@@ -493,7 +539,9 @@ def _walk(conn: sqlite3.Connection, until: str | None = None,
 
 
 def _set_target(state: _State, event: _Event) -> None:
+    """The target from here on. A target below the balance sends the rest back to Available."""
     state.target_cents = event.cents
+    state.balance_cents = min(state.balance_cents, event.cents)
 
 
 def _put_in(state: _State, event: _Event) -> None:
