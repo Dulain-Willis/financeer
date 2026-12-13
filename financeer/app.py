@@ -266,16 +266,25 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
     @app.post("/transactions/{plaid_id}/category")
     def choose_category(request: Request, plaid_id: str, category_id: int = Form(),
                         scope: str = Form(categorization.ONE), overspend: str = Form(""),
-                        past_target: str = Form(""), month: str | None = None, needs: bool = False):
+                        past_target: str = Form(""), fund_answer: str = Form(""),
+                        month: str | None = None, needs: bool = False):
         """Pick a category in a transaction's dropdown, for just this one or for all like it.
-        A change that would take a Fund below $0 first answers 409 with the overspend
-        popup (header Fund-Question: overspend); its OK posts again with overspend=ok.
-        One that would take a Fund past its target answers 409 with the over-target
-        question (Fund-Question: past-target); its answer posts again with past_target."""
+        A change that puts charges from earlier months in a Fund first answers 409 with
+        the earlier-month question (header Fund-Question: earlier-month); its OK posts
+        again with fund_answer=pay or label. Otherwise, one that would take a Fund below
+        $0 first answers 409 with the overspend popup (Fund-Question: overspend); its OK
+        posts again with overspend=ok. One that would take a Fund past its target answers
+        409 with the over-target question (Fund-Question: past-target); its answer posts
+        again with past_target."""
         with closing(db.connect(db_path)) as conn:
             try:
                 made = change_history.choose_category(conn, plaid_id, category_id, scope, clock(),
-                                                      overspend_ok=overspend == "ok", past_target=past_target)
+                                                      overspend_ok=overspend == "ok", past_target=past_target,
+                                                      fund_answer=fund_answer or None)
+            except funds.EarlierMonth as asked:
+                return templates.TemplateResponse(
+                    request, "_earlier_month.html", {"dialog": asked.question}, status_code=409,
+                    headers={"Fund-Question": "earlier-month"})
             except funds.Overspend as question:
                 return templates.TemplateResponse(
                     request, "_fund_overspend.html",
@@ -678,7 +687,11 @@ def create_app(db_path: Path, plaid: PlaidAdapter, access_token: str = "",
 
     # A banner's dialog (NoticeAnswer.dialog_url = /notices/{kind}/{key}), loaded into base.html's
     # #dialog, and its form. Each kind with a dialog: (its data from funds, its fragment).
-    notice_dialogs = {funds.SHORT: (funds.short_split, "_short_dialog.html")}
+    notice_dialogs = {
+        funds.SHORT: (funds.short_split, "_short_dialog.html"),
+        funds.EARLIER: (lambda conn, key, typed: funds.earlier_notice_question(conn, key, clock()),
+                        "_earlier_month.html"),
+    }
 
     def notice_dialog_page(request: Request, conn, kind: str, key: str, error: str = "",
                            typed: dict | None = None) -> Response:

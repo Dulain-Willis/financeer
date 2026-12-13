@@ -12,12 +12,18 @@ A transaction's category comes from one of these, highest precedence first:
    needs a category until the owner confirms one.
 """
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
 from financeer import db
 
 INCOME, SPENDING, FUND = "income", "spending", "fund"
+
+# Whether a transaction in a Fund draws from the Fund's money (transactions.fund_answer):
+# "Pay from this month's <Fund> money", or "Just label it" (it counts as ordinary spending
+# in Available). Asked only for a charge from an earlier month (`fund_answer_needed`).
+FUND_PAY, FUND_LABEL = "pay", "label"
 
 # Plaid category codes whose transactions are money coming in.
 INCOME_SUGGESTIONS = ("INCOME", "TRANSFER_IN")
@@ -176,40 +182,91 @@ def _category(conn: sqlite3.Connection, category_id: int) -> sqlite3.Row:
 
 # --- a single transaction's category and note ------------------------------
 
-def set_category(conn: sqlite3.Connection, plaid_id: str, category_id: int, now: datetime) -> str:
+def set_category(conn: sqlite3.Connection, plaid_id: str, category_id: int, now: datetime,
+                 fund_answer: str | None = None) -> str:
     """The owner picks a category for one transaction: it is set individually,
-    so nothing will overwrite it later. Returns the category's name."""
+    so nothing will overwrite it later. `fund_answer` as in `set_categories`.
+    Returns the category's name."""
     category = _category(conn, category_id)
     _transaction(conn, plaid_id)
     with db.transaction(conn):
-        set_categories(conn, [(plaid_id, category_id)], now, individually=True)
+        set_categories(conn, [(plaid_id, category_id)], now, individually=True, fund_answer=fund_answer)
     return category["name"]
 
 
 def set_categories(conn: sqlite3.Connection, categories: list[tuple[str, int | None]], now: datetime,
-                    individually: bool | None = None) -> None:
+                   individually: bool | None = None, fund_answer: str | None = None) -> None:
     """Give each transaction ([(plaid_id, category id or None)]) its category: the
     one place a category is set on a transaction (Undo only puts back a prior
     state). `individually` sets the set-individually flag too; None leaves it.
 
-    It also keeps when the transaction was put in its Fund (fund_assigned_at,
-    where the Funds walk places it at the earliest): `now` when its category
-    becomes a Fund or changes to another Fund, unchanged while it stays in the
-    same category, and none once it is in no Fund."""
+    It also keeps, for a transaction in a Fund:
+    - when it was put in its Fund (fund_assigned_at, where the Funds walk places
+      it at the earliest): `now` when its category becomes a Fund or changes to
+      another Fund, unchanged while it stays in the same category;
+    - whether it draws from the Fund's money (fund_answer, see
+      `fund_answer_needed`): PAY for a charge from the month of `now` (or
+      later); for one from an earlier month, the owner's `fund_answer` (PAY or
+      LABEL; None: not answered yet, so it does not draw). Unchanged while it
+      stays in the same category, once answered.
+    Both are cleared once it is in no Fund, so moving it out and back in asks again."""
+    rows = _rows(conn, [plaid_id for plaid_id, _ in categories])
+    fund_category_ids = fund_ids(conn)
+    at = now.isoformat(timespec="microseconds")
+    changes = []
+    for plaid_id, category_id in categories:
+        tx = rows.get(plaid_id)
+        if tx is None:
+            continue
+        stays = tx["category_id"] == category_id
+        if category_id not in fund_category_ids:
+            assigned, answer = None, None
+        elif _asks_fund_answer(tx, category_id, fund_category_ids, now):
+            assigned, answer = (tx["fund_assigned_at"] if stays else at), fund_answer
+        elif stays:
+            assigned, answer = tx["fund_assigned_at"], tx["fund_answer"]
+        else:
+            assigned, answer = at, FUND_PAY
+        changes.append({"plaid_id": plaid_id, "category_id": category_id, "assigned": assigned, "answer": answer,
+                        "individually": None if individually is None else int(individually)})
     conn.executemany(
         """
-        UPDATE transactions SET
-            fund_assigned_at = CASE
-                WHEN category_id IS :category_id THEN fund_assigned_at
-                WHEN (SELECT type FROM categories WHERE id = :category_id) = :fund THEN :now
-                ELSE NULL END,
-            category_id = :category_id,
+        UPDATE transactions SET category_id = :category_id, fund_assigned_at = :assigned, fund_answer = :answer,
             category_set_individually = COALESCE(:individually, category_set_individually)
         WHERE plaid_id = :plaid_id
-        """,
-        [{"plaid_id": plaid_id, "category_id": category_id, "now": now.isoformat(timespec="microseconds"),
-          "fund": FUND, "individually": None if individually is None else int(individually)}
-         for plaid_id, category_id in categories])
+        """, changes)
+
+
+def fund_answer_needed(conn: sqlite3.Connection, categories: Mapping[str, int | None], now: datetime) -> list[str]:
+    """The transactions ({plaid_id: new category id or None}) whose new category
+    asks the owner whether they draw from the Fund (FUND_PAY) or are just
+    labelled (FUND_LABEL): a charge from a month before the month of `now`
+    going into a Fund (or still in one with no answer). Oldest first. A
+    transaction from the current month draws without asking."""
+    rows = _rows(conn, list(categories))
+    fund_category_ids = fund_ids(conn)
+    asked = [r for plaid_id, r in rows.items()
+             if _asks_fund_answer(r, categories[plaid_id], fund_category_ids, now)]
+    return [r["plaid_id"] for r in sorted(asked, key=lambda r: (r["date"], r["id"]))]
+
+
+def _asks_fund_answer(tx: sqlite3.Row, category_id: int | None, fund_ids: set[int], now: datetime) -> bool:
+    """Putting `tx` in `category_id` needs the owner's answer: a Fund, and a charge from an earlier month
+    than `now`'s, not already in that Fund with an answer."""
+    earlier = tx["date"][:7] < f"{now:%Y-%m}"
+    answered = tx["category_id"] == category_id and tx["fund_answer"] is not None
+    return category_id in fund_ids and earlier and not answered
+
+
+def _rows(conn: sqlite3.Connection, plaid_ids: list[str]) -> dict[str, sqlite3.Row]:
+    return {r["plaid_id"]: r for r in conn.execute(
+        f"SELECT id, plaid_id, date, category_id, fund_assigned_at, fund_answer FROM transactions"
+        f" WHERE plaid_id IN ({','.join('?' * len(plaid_ids))})", plaid_ids)}
+
+
+def fund_ids(conn: sqlite3.Connection) -> set[int]:
+    """The ids of every Fund (archived ones too)."""
+    return {r["id"] for r in conn.execute("SELECT id FROM categories WHERE type = ?", (FUND,))}
 
 
 def set_new_category(conn: sqlite3.Connection, plaid_id: str, name: str, type: str, now: datetime,
@@ -509,6 +566,7 @@ class PriorState:
     category_id: int | None
     category_set_individually: bool
     fund_assigned_at: str | None  # when it was put in its Fund (None: in no Fund)
+    fund_answer: str | None  # whether it drew from its Fund (FUND_PAY, FUND_LABEL; None: in no Fund, or unanswered)
 
 
 @dataclass(frozen=True)
@@ -564,11 +622,13 @@ def scope_step(conn: sqlite3.Connection, plaid_id: str, category_id: int | None 
     )
 
 
-def apply_to_matching(conn: sqlite3.Connection, plaid_id: str, category_id: int, now: datetime) -> BulkChange:
+def apply_to_matching(conn: sqlite3.Connection, plaid_id: str, category_id: int, now: datetime,
+                      fund_answer: str | None = None) -> BulkChange:
     """"Also apply to the N others like it": save `category_id` for the
     transaction's matching key and set it on that transaction and on every
-    other one with the key that was not set individually. One database
-    transaction. Returns what changed (for undo)."""
+    other one with the key that was not set individually (`fund_answer` as in
+    `set_categories`: one answer for all of them). One database transaction.
+    Returns what changed (for undo)."""
     category = _category(conn, category_id)
     tx = _transaction(conn, plaid_id)
     key = tx["matching_key"]
@@ -583,13 +643,14 @@ def apply_to_matching(conn: sqlite3.Connection, plaid_id: str, category_id: int,
         else:
             saved_id = conn.execute("INSERT INTO saved_categorizations (matching_key, category_id) VALUES (?, ?)",
                                     (key, category_id)).lastrowid
-        set_categories(conn, [(t["plaid_id"], category_id) for t in targets], now, individually=False)
+        set_categories(conn, [(t["plaid_id"], category_id) for t in targets], now, individually=False,
+                       fund_answer=fund_answer)
     return BulkChange(
         category_id=category_id, category_name=category["name"], matching_key=key,
         saved_categorization_id=saved_id,
         previous_saved_category_id=existing["category_id"] if existing else None,
         changed=[PriorState(t["plaid_id"], t["category_id"], bool(t["category_set_individually"]),
-                            t["fund_assigned_at"]) for t in targets],
+                            t["fund_assigned_at"], t["fund_answer"]) for t in targets],
     )
 
 
@@ -614,7 +675,9 @@ def apply_new_to_matching(conn: sqlite3.Connection, plaid_id: str, name: str, ty
 def apply_saved_categorization(conn: sqlite3.Connection, plaid_id: str, now: datetime) -> None:
     """For sync, at `now`: give a transaction that has no category the saved
     categorization for its matching key, if there is one and its category is
-    not archived. Runs inside the caller's database transaction."""
+    not archived. A charge from an earlier month that this puts in a Fund does
+    not draw from it until the owner answers (funds' "earlier" notice).
+    Runs inside the caller's database transaction."""
     saved = conn.execute(
         """
         SELECT s.category_id FROM transactions t

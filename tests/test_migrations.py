@@ -173,3 +173,44 @@ def test_charges_already_in_a_fund_keep_the_moment_the_owner_put_them_there(db_p
     # before it, where it was more than the Fund held ($0) and came out of Available.
     assert christmas == "$457.34"
     assert [b["title"] for b in overspent] == ["Christmas was overspent by $5.00."]
+
+
+def test_charges_already_in_a_fund_keep_drawing_from_it_and_so_does_undo_back_into_it(db_path, fake_plaid):
+    """0022 (Dec 2026): a charge from an earlier month put in a Fund now asks
+    whether it draws from it. What is already in a Fund before then keeps
+    drawing, unasked: no balance changes; an Undo that puts one back does too."""
+    old_database(db_path, [1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21], recorded_as="table")
+    with sqlite3.connect(db_path) as conn:
+        fund = conn.execute("INSERT INTO categories (name, type, fund_target_cents) "
+                            "VALUES ('Birthdays', 'fund', 100000)").lastrowid
+        conn.executemany("INSERT INTO fund_entries (fund_id, kind, amount_cents, at) VALUES (?, ?, ?, ?)",
+                         [(fund, "target", 100000, "2026-12-12T10:00:00.000000"),
+                          (fund, "contribution", 10000, "2026-12-12T10:00:00.000000")])
+        tx = ("INSERT INTO transactions (plaid_id, date, amount_cents, name, pending, matching_key, category_id,"
+              " category_set_individually, seen_at, fund_assigned_at) VALUES (?, ?, ?, ?, 0, ?, ?, 1, ?, ?)")
+        # An October charge put in by hand on Dec 12, and one synced in by a saved categorization.
+        conn.execute(tx, ("toys", "2026-10-20", -2167, "TOY STORE", "TOY STORE", fund,
+                          "2026-10-20T12:00:00.000000", "2026-12-12T11:00:00.000000"))
+        conn.execute(tx, ("cake", "2026-11-30", -1000, "BAKERY", "BAKERY", fund,
+                          "2026-12-01T08:00:00.000000", None))
+        # A November charge the owner moved out of the Fund on Dec 13 (Undo puts it back).
+        shopping = conn.execute("SELECT id FROM categories WHERE name = 'Shopping'").fetchone()[0]
+        conn.execute(tx, ("gift", "2026-11-10", -500, "GIFT SHOP", "GIFT SHOP", shopping,
+                          "2026-11-10T12:00:00.000000", None))
+        conn.execute("INSERT INTO changes (id, kind, made_at, category_id, category_name, transaction_name, "
+                     "transaction_date) VALUES (1, 'single', '2026-12-13T09:00:00', ?, 'Shopping', "
+                     "'GIFT SHOP', '2026-11-10')", (shopping,))
+        conn.execute("INSERT INTO change_prior_states VALUES (1, 'gift', ?, 1, '2026-12-12T11:30:00.000000')",
+                     (fund,))
+
+    with started(db_path, fake_plaid) as client:
+        before_undo = balance(client, "Birthdays")
+        notices = banners(client)
+        client.post("/changes/1/undo", headers={"HX-Request": "true"})
+        after_undo = balance(client, "Birthdays")
+        notices_after = banners(client)
+
+    assert before_undo == "$68.33"  # $100 less $21.67 and $10.00, as before 0022
+    assert notices == []
+    assert after_undo == "$63.33"  # the gift charge back in, drawing as before
+    assert notices_after == []

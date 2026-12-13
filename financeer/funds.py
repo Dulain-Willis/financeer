@@ -15,8 +15,10 @@ Its interface, as the spec grows it:
 - previews for popups: `preview` (what a proposed category change would do to
   every Fund it touches: below $0 or past its target, and by how much),
   `Overspend` and `confirm_overspends` (#27), `check_past_target` and
-  `answer_past_target` (#29);
+  `answer_past_target` (#29), `EarlierMonth` and `earlier_month_question`
+  (a charge from an earlier month put in a Fund: pay from it, or just label);
 - notices: `notices` (the open banners), `answer_notice` and `answer_moves_money`,
+  `earlier_notice_question` (the dialog of the notice for charges a sync put in a Fund),
   and for "Available is negative" `cover_choices`, `cover_preview`, `cover` and
   `watch_available`;
 - commands: `create`, `contribute`, `withdraw`, `undo`, `change_settings`
@@ -26,7 +28,9 @@ Its interface, as the spec grows it:
 
 The Current fund balance is never stored. It is derived by `_walk`, which
 replays every Fund's history in time order: the fund ledger (the fund_entries
-table) and, from ticket #26, the transactions in the Fund. See "The walk" below.
+table) and, from ticket #26, the transactions in the Fund that draw from it (all
+but a charge from an earlier month the owner only labelled with the Fund, or has
+not answered for yet). See "The walk" below.
 """
 from __future__ import annotations
 
@@ -47,6 +51,11 @@ ARCHIVE = "archive"  # archived: from here on the Fund stays at $0 (amount_cents
 RESTORE = "restore"  # restored: the Fund counts again, from $0 (amount_cents is 0) (#35)
 # Not a ledger kind: a transaction categorized into the Fund, as the walk sees it.
 TRANSACTION = "transaction"
+
+# The owner's answers for a charge from an earlier month put in a Fund (EarlierMonth):
+# "Pay from this month's <Fund> money" or "Just label it" (transactions.fund_answer).
+PAY = categorization.FUND_PAY
+LABEL = categorization.FUND_LABEL
 
 # The owner's answers to the over-target question (PastTarget).
 FIT = "fit"  # "Add only up to the target"
@@ -274,7 +283,9 @@ class HistoryLine:
 def history(conn: sqlite3.Connection, fund_id: int, now: datetime) -> list[HistoryLine]:
     """A Fund's last HISTORY_MONTHS months (from the 1st), newest first: Fund contributions,
     Monthly fund contributions, Fund withdrawals, target changes and the transactions in it,
-    each overspend followed by a note saying how much came out of Available. Raises NotFound."""
+    each overspend followed by a note saying how much came out of Available. A charge from an
+    earlier month that only has the Fund as its label (or waits for the owner's answer) is
+    listed on the day it was put in, with no amount and a note saying so. Raises NotFound."""
     name = fund(conn, fund_id).name
     steps: list[_Step] = []
     _walk(conn, steps=steps)
@@ -284,14 +295,27 @@ def history(conn: sqlite3.Connection, fund_id: int, now: datetime) -> list[Histo
     created = steps[0].event.at if steps else ""
     first_target = next((s.event.seq for s in steps if s.event.kind == TARGET), None)
     transactions = {r["id"]: r for r in conn.execute(
-        "SELECT t.id, t.pending, COALESCE(d.name, t.merchant_name, t.name) AS shown FROM transactions t"
+        "SELECT t.id, t.pending, t.date, t.amount_cents, t.fund_answer, t.fund_assigned_at,"
+        " COALESCE(d.name, t.merchant_name, t.name) AS shown FROM transactions t"
         " LEFT JOIN display_names d ON d.matching_key = t.matching_key WHERE t.category_id = ?", (fund_id,))}
-    lines = []
+    timed = []  # (when, line): a line and its notes share their time
+    for tx in transactions.values():
+        if tx["fund_answer"] == PAY:
+            continue  # in the walk
+        at = tx["fund_assigned_at"] or tx["date"] + _END_OF_DAY
+        if at[:10] < since:
+            continue
+        cents = money.unsigned(-tx["amount_cents"])
+        note = (f"Labelled only: {cents} stays {_month_name(tx['date'][:7])} spending, not paid from {name}"
+                if tx["fund_answer"] == LABEL else f"Waiting for your answer: {cents} not paid from {name} yet")
+        timed += [(at, HistoryLine(at[:10], tx["shown"], None, bool(tx["pending"]))),
+                  (at, HistoryLine(at[:10], note, None, note=True))]
     for step in steps:
         event, day = step.event, step.event.at[:10]
         if day < since or (event.kind == TARGET and event.seq == first_target):
             continue
         moved = step.balance_after_cents - step.balance_before_cents
+        lines = []  # this step's line and its notes
         if event.kind == TRANSACTION:
             tx = transactions[event.seq]
             lines.append(HistoryLine(day, tx["shown"], event.cents, bool(tx["pending"])))
@@ -314,9 +338,10 @@ def history(conn: sqlite3.Connection, fund_id: int, now: datetime) -> list[Histo
         if step.past_target_cents:
             lines.append(HistoryLine(day, f"{name} was at its target, so {money.unsigned(step.past_target_cents)} "
                                           "stayed in Available", None, note=True))
-    # Newest first; a note stays under its line.
+        timed += [(event.at, line) for line in lines]
+    # Newest first; a note stays under its line (sorting keeps a line's notes after it).
     grouped = []
-    for line in lines:
+    for _, line in sorted(timed, key=lambda pair: pair[0]):
         if line.note:
             grouped[-1].append(line)
         else:
@@ -592,18 +617,24 @@ class Overspend(Exception):
         self.preview = preview
 
 
-def preview(conn: sqlite3.Connection, moves: Mapping[str, int | None], now: datetime) -> Preview:
+def preview(conn: sqlite3.Connection, moves: Mapping[str, int | None], now: datetime,
+            fund_answers: Mapping[str, str | None] | None = None) -> Preview:
     """What giving each transaction in `moves` ({plaid_id: category id, or None
     for no category or one that is not a Fund}) its new category `now` would do
-    to every Fund it touches and to Available. Changes nothing."""
-    moved_at = _iso(now)
-    before, after = _walk(conn), _walk(conn, moves=moves, moved_at=moved_at)
-    old = {r["plaid_id"]: (r["id"], r["category_id"], r["amount_cents"]) for r in conn.execute(
-        f"SELECT id, plaid_id, category_id, amount_cents FROM transactions"
-        f" WHERE plaid_id IN ({','.join('?' * len(moves))})", list(moves))}
+    to every Fund it touches and to Available, with the owner's answers in
+    `fund_answers` ({plaid_id: PAY, LABEL or None} for charges from an earlier
+    month; any other moved into a Fund draws from it). Changes nothing."""
+    moved_at, fund_answers = _iso(now), fund_answers or {}
+    before = _walk(conn)
+    after = _walk(conn, moves=moves, moved_at=moved_at, fund_answers=fund_answers)
+    changed = list(dict.fromkeys([*moves, *fund_answers]))
+    fund_ids = categorization.fund_ids(conn)
+    old = {r["plaid_id"]: (r["id"], _counted_in(r, fund_ids, {}, {}), r["amount_cents"],
+                           _counted_in(r, fund_ids, moves, fund_answers)) for r in conn.execute(
+        f"SELECT id, plaid_id, category_id, amount_cents, fund_answer FROM transactions"
+        f" WHERE plaid_id IN ({','.join('?' * len(changed))})", changed)}
     moved, counts = {}, {}
-    for plaid_id, (_, was, cents) in old.items():
-        now_in = moves[plaid_id]
+    for plaid_id, (_, was, cents, now_in) in old.items():
         if was == now_in:
             continue
         moved[was] = moved.get(was, 0) - cents
@@ -615,17 +646,18 @@ def preview(conn: sqlite3.Connection, moves: Mapping[str, int | None], now: date
                           max(0, after[r["id"]].below_zero_cents - before[r["id"]].below_zero_cents),
                           _new_past_target(before[r["id"]], after[r["id"]]))
                for r in rows if r["id"] in moved or before[r["id"]] != after[r["id"]]]
-    effects = [_with_raise(conn, moves, moved_at, effect, before[effect.fund_id], after[effect.fund_id])
+    effects = [_with_raise(conn, moves, moved_at, fund_answers, effect, before[effect.fund_id],
+                           after[effect.fund_id])
                if effect.past_target_cents else effect for effect in effects]
-    plaid_ids = {row_id: plaid_id for plaid_id, (row_id, _, _) in old.items()}
+    plaid_ids = {row_id: plaid_id for plaid_id, (row_id, _, _, _) in old.items()}
     overflows = [(plaid_ids[row_id], fund_id, cents) for fund_id, state in after.items()
                  for row_id, cents in state.overflows.items()
                  if row_id in plaid_ids and cents > before[fund_id].overflows.get(row_id, 0)]
     split = checking.balances(conn, 0)
     if split is None:
         return Preview(effects, None, None, overflows)
-    without = _walk(conn, moves={plaid_id: None for plaid_id in moves})  # in no Fund...
-    never_happened = split.checking_cents - sum(cents for _, _, cents in old.values())  # ... nor in Checking
+    without = _walk(conn, moves={plaid_id: None for plaid_id in changed})  # in no Fund...
+    never_happened = split.checking_cents - sum(cents for _, _, cents, _ in old.values())  # ... nor in Checking
     return Preview(effects, never_happened - sum(s.balance_cents for s in without.values()),
                    split.checking_cents - sum(s.balance_cents for s in after.values()), overflows)
 
@@ -639,18 +671,20 @@ def _new_past_target(before: _State, after: _State) -> int:
 _ALL = 1 << 62  # an answer that covers any amount (while previewing "raise the target")
 
 
-def _with_raise(conn: sqlite3.Connection, moves: Mapping[str, int | None], moved_at: str, effect: FundEffect,
-                before: _State, after: _State) -> FundEffect:
+def _with_raise(conn: sqlite3.Connection, moves: Mapping[str, int | None], moved_at: str,
+                fund_answers: Mapping[str, str | None], effect: FundEffect, before: _State, after: _State
+                ) -> FundEffect:
     """`effect` with what the over-target question needs: the overflowing events
     each answer would cover, and where "Raise the target" would leave the Fund."""
     fit_events, raise_events, raised = _answer_events(conn, effect.fund_id, after, before.past_target, moves,
-                                                      moved_at)
+                                                      moved_at, fund_answers)
     return replace(effect, target_cents=before.target_cents, raised_target_cents=raised.target_cents,
                    raised_balance_cents=raised.balance_cents, fit_events=fit_events, raise_events=raise_events)
 
 
 def _answer_events(conn: sqlite3.Connection, fund_id: int, after: _State, before: Mapping[str, int],
-                   moves: Mapping[str, int | None] | None = None, moved_at: str = ""
+                   moves: Mapping[str, int | None] | None = None, moved_at: str = "",
+                   fund_answers: Mapping[str, str | None] | None = None
                    ) -> tuple[tuple[tuple[str, int], ...], tuple[tuple[str, int], ...], _State]:
     """For the events that take a Fund past its target with no answer in `after`
     (beyond what `before` already had unanswered): the (event key, cents) rows
@@ -666,7 +700,7 @@ def _answer_events(conn: sqlite3.Connection, fund_id: int, after: _State, before
         if not more:
             break
         raise_events += more
-        raised = _walk(conn, moves=moves, moved_at=moved_at,
+        raised = _walk(conn, moves=moves, moved_at=moved_at, fund_answers=fund_answers,
                        answers=answers | {(fund_id, k): (RAISE, _ALL) for k in raise_events})[fund_id]
     return (tuple((k, after.over_target[k]) for k in new),
             tuple((k, raised.over_target[k]) for k in raise_events), raised)
@@ -712,6 +746,85 @@ def _record_answers(conn: sqlite3.Connection, fund_id: int, events: tuple[tuple[
                      " ON CONFLICT (fund_id, event) DO UPDATE SET answer = excluded.answer,"
                      " cents = excluded.cents, answered_at = excluded.answered_at",
                      [(fund_id, event, answer, cents, _iso(now)) for event, cents in events])
+
+
+# A charge from an earlier month put in a Fund (the popup before the change, and
+# the "earlier" notice after a sync put one there): the owner chooses whether it
+# draws from the Fund's money now (PAY) or is just labelled (LABEL). Paying shows
+# what the Fund can't cover inside the question, so it replaces the overspend popup.
+
+@dataclass(frozen=True)
+class EarlierCharge:
+    """One charge from an earlier month in the question's list."""
+    plaid_id: str
+    day: str  # ISO date
+    name: str  # as the Transactions list shows it
+    cents: int  # signed, as the bank has it (negative: a charge)
+
+
+@dataclass(frozen=True)
+class EarlierQuestion:
+    """"Pay from this month's <Fund> money" or "Just label it", for the charges
+    from earlier months a change (or a sync) puts in one Fund."""
+    fund_name: str
+    balance_cents: int  # the Current fund balance now
+    charges: tuple[EarlierCharge, ...]  # oldest first
+    this_month: str  # the current month's name, like "December"
+    usual: int  # how many of the same change are from this month: they draw from the Fund as usual
+    usual_from_available_cents: int  # what of those the Fund can't cover (comes out of Available)
+    pay_from_fund_cents: int  # what paying takes from the Fund for the earlier charges ...
+    pay_from_available_cents: int  # ... and what it can't cover, out of Available
+    key: str = ""  # the notice it answers ("" for the popup before a change)
+
+    @property
+    def total_cents(self) -> int:
+        """The earlier charges together, as money out (negative: more refunded)."""
+        return -sum(c.cents for c in self.charges)
+
+    @property
+    def months(self) -> str:
+        """The earlier charges' months: "October", "October and November"."""
+        return _months_of([c.day for c in self.charges])
+
+
+def _months_of(days: list[str]) -> str:
+    """The months of ISO `days`, in order, as words: "October", "October and November"."""
+    names = list(dict.fromkeys(_month_name(day[:7]) for day in days))
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+class EarlierMonth(Exception):
+    """A category change would put charges from earlier months in a Fund: the
+    owner is asked first, and nothing changes until they answer."""
+
+    def __init__(self, question: EarlierQuestion):
+        super().__init__(f"{len(question.charges)} charge(s) from {question.months} going into {question.fund_name}")
+        self.question = question
+
+
+def earlier_month_question(conn: sqlite3.Connection, moves: Mapping[str, int | None], earlier: list[str],
+                           now: datetime, fund_id: int | None = None) -> EarlierQuestion:
+    """The question for the charges `earlier` (plaid ids: from earlier months,
+    see categorization.fund_answer_needed) that the change `moves` (as in
+    `preview`) puts in one Fund, `fund_id` (default: where `moves` puts them).
+    Its numbers are what paying would take from the Fund and from Available,
+    beyond what the change's charges from this month take as usual."""
+    fund_id = fund_id if fund_id is not None else moves[earlier[0]]
+    label = preview(conn, moves, now, {plaid_id: LABEL for plaid_id in earlier})
+    pay = preview(conn, moves, now, {plaid_id: PAY for plaid_id in earlier})
+    as_labelled = next((e for e in label.effects if e.fund_id == fund_id), None)
+    as_paid = next((e for e in pay.effects if e.fund_id == fund_id), None)
+    usual_short = as_labelled.below_zero_cents if as_labelled else 0
+    pay_short = (as_paid.below_zero_cents if as_paid else 0) - usual_short
+    charges = tuple(EarlierCharge(r["plaid_id"], r["date"], r["shown"], r["amount_cents"]) for r in conn.execute(
+        f"SELECT t.plaid_id, t.date, t.amount_cents, COALESCE(d.name, t.merchant_name, t.name) AS shown"
+        f" FROM transactions t LEFT JOIN display_names d ON d.matching_key = t.matching_key"
+        f" WHERE t.plaid_id IN ({','.join('?' * len(earlier))}) ORDER BY t.date, t.id", earlier))
+    total = -sum(c.cents for c in charges)
+    name = conn.execute("SELECT name FROM categories WHERE id = ?", (fund_id,)).fetchone()["name"]
+    return EarlierQuestion(name, _walk(conn)[fund_id].balance_cents, charges, f"{now:%B}",
+                           as_labelled.transactions if as_labelled else 0, usual_short,
+                           max(0, total - pay_short), pay_short)
 
 
 def transaction_posted(conn: sqlite3.Connection, pending_id: str, posted_id: str) -> None:
@@ -1109,13 +1222,80 @@ def cover(conn: sqlite3.Connection, amounts: Mapping[int, str], now: datetime) -
     return f"Withdrew {money.unsigned(sum(wanted.values()))} into Available."
 
 
+# "Earlier-month charges in a Fund" : a sync put charges from an earlier month in
+# a Fund (a saved categorization; a Nov 30 charge synced Dec 1). They have the
+# Fund as their category but don't draw from it until the owner answers the
+# question a change asks (`EarlierQuestion`), in a dialog: pay from the Fund, or
+# just label them. One banner per Fund; its key is the Fund and the transactions.
+EARLIER = "earlier"
+
+
+def _unanswered(conn: sqlite3.Connection) -> dict[int, list[sqlite3.Row]]:
+    """{fund id: its transactions waiting for the owner's answer, oldest first} (Funds not archived)."""
+    found: dict[int, list[sqlite3.Row]] = {}
+    for r in conn.execute("SELECT t.id, t.plaid_id, t.date, t.category_id FROM transactions t"
+                          " JOIN categories c ON c.id = t.category_id"
+                          " WHERE c.type = ? AND c.archived = 0 AND t.fund_answer IS NULL ORDER BY t.date, t.id",
+                          (FUND,)):
+        found.setdefault(r["category_id"], []).append(r)
+    return found
+
+
+def _earlier_notices(conn: sqlite3.Connection) -> list[Notice]:
+    found = []
+    for fund_id, rows in sorted(_unanswered(conn).items()):
+        name = conn.execute("SELECT name FROM categories WHERE id = ?", (fund_id,)).fetchone()["name"]
+        key = f"{fund_id}-" + ".".join(str(r["id"]) for r in rows)
+        months = _months_of([r["date"] for r in rows])
+        if len(rows) == 1:
+            title = f"A {months} charge was put in {name} while you weren’t here."
+            detail = f"It is labelled {name} but doesn’t come out of it until you choose."
+        else:
+            title = f"{len(rows)} charges from {months} were put in {name} while you weren’t here."
+            detail = f"They are labelled {name} but don’t come out of it until you choose."
+        found.append(Notice(EARLIER, key, "info", "bi-question-circle", title, detail,
+                            (NoticeAnswer(DECIDE, "Decide", "btn-info", dialog_url=f"/notices/{EARLIER}/{key}"),),
+                            dialog_answers=(PAY, LABEL)))
+    return found
+
+
+def _earlier_notice_charges(key: str, conn: sqlite3.Connection) -> tuple[int, list[str]]:
+    """The Fund and plaid ids an open "earlier" notice's `key` names. Raises NoticeChanged once it isn't open."""
+    if not any(n.key == key for n in _earlier_notices(conn)):
+        raise NoticeChanged("Those charges were already answered for.")
+    fund_id, ids = key.split("-", 1)
+    row_ids = [int(i) for i in ids.split(".")]
+    rows = {r["id"]: r["plaid_id"] for r in conn.execute(
+        f"SELECT id, plaid_id FROM transactions WHERE id IN ({','.join('?' * len(row_ids))})", row_ids)}
+    return int(fund_id), [rows[i] for i in row_ids]
+
+
+def earlier_notice_question(conn: sqlite3.Connection, key: str, now: datetime) -> EarlierQuestion:
+    """The "earlier" notice's dialog: the question for the charges it names. Raises NoticeChanged."""
+    fund_id, plaid_ids = _earlier_notice_charges(key, conn)
+    return replace(earlier_month_question(conn, {}, plaid_ids, now, fund_id), key=key)
+
+
+def _answer_earlier(conn: sqlite3.Connection, notice: Notice, answer: str, now: datetime) -> str:
+    fund_id, plaid_ids = _earlier_notice_charges(notice.key, conn)
+    proposed = preview(conn, {}, now, {plaid_id: answer for plaid_id in plaid_ids})
+    categorization.set_categories(conn, [(plaid_id, fund_id) for plaid_id in plaid_ids], now, fund_answer=answer)
+    name = conn.execute("SELECT name FROM categories WHERE id = ?", (fund_id,)).fetchone()["name"]
+    them = "it" if len(plaid_ids) == 1 else f"the {len(plaid_ids)} charges"
+    if answer == PAY:
+        confirm_overspends(conn, proposed, now)  # the dialog showed what comes out of Available
+        return f"Paid {them} from {name}."
+    return f"Labelled {them} {name}. {name} and Available don’t change."
+
+
 # Banner order (the mockup's): short on the 1st, Available negative, over a
-# target, overspent.
+# target, overspent; then charges from earlier months waiting for an answer.
 _NOTICE_KINDS: dict[str, _NoticeKind] = {
     SHORT: _NoticeKind(_short_notices, _answer_short, takes_fields=True),
     NEGATIVE: _NoticeKind(_negative_notices, _leave_negative),
     OVER_TARGET: _NoticeKind(_target_notices, _answer_target, moves_money=frozenset({RAISE})),
     OVERSPENT: _NoticeKind(_overspent_notices, _acknowledge_overspent),
+    EARLIER: _NoticeKind(_earlier_notices, _answer_earlier, moves_money=frozenset({PAY})),
 }
 
 
@@ -1174,7 +1354,9 @@ def _monthly_due(conn: sqlite3.Connection, month_start: str) -> dict[int, int]:
 #
 #   _history  gathers every event of every Fund, in time order (`at`, then `seq`).
 #             Now: ledger entries. #26 adds the transactions in a Fund (pending
-#             ones too), as events of kind "transaction" with signed cents.
+#             ones too), as events of kind "transaction" with signed cents:
+#             those that draw from it (`_counted_in`: not a charge from an
+#             earlier month that is only labelled, or waits for an answer).
 #   _walk     starts each Fund at $0 under its first target and applies each
 #             event with the step for its kind (`_STEPS`), giving a `_State`
 #             per Fund. `until` stops it at a moment (a month's end, #36).
@@ -1247,7 +1429,8 @@ class _Step:
 
 
 def _history(conn: sqlite3.Connection, until: str | None = None,
-             moves: Mapping[str, int | None] | None = None, moved_at: str = "") -> list[_Event]:
+             moves: Mapping[str, int | None] | None = None, moved_at: str = "",
+             fund_answers: Mapping[str, str | None] | None = None) -> list[_Event]:
     """Every Fund's history in the order it happened, up to `until` (ISO time, inclusive).
 
     It is ordered by when things happened to the Fund. Ledger entries carry
@@ -1258,23 +1441,26 @@ def _history(conn: sqlite3.Connection, until: str | None = None,
     before it was put in that Fund (fund_assigned_at: a charge put in a Fund
     after a contribution comes out of that contribution, however old its date),
     nor before the Fund existed. At the same moment, ledger entries come before
-    transactions.
+    transactions. A transaction that does not draw from its Fund (an earlier
+    month's charge the owner just labelled, or has not answered for yet: see
+    `_counted_in`) is not part of the Fund's history at all.
 
     `moves` ({plaid_id: category id or None}) replays history as if those
     transactions had those categories instead, any moved into a Fund put there
-    at `moved_at` (ISO time): what a proposed change would do (`preview`)."""
-    moves = moves or {}
+    at `moved_at` (ISO time), and `fund_answers` ({plaid_id: PAY, LABEL or None})
+    as if they had those answers: what a proposed change would do (`preview`)."""
+    moves, fund_answers = moves or {}, fund_answers or {}
     entries = [_Event(r["at"], r["id"], r["fund_id"], r["kind"], r["amount_cents"]) for r in conn.execute(
         "SELECT id, fund_id, kind, amount_cents, at FROM fund_entries")]
     created = {}
     for entry in entries:
         created[entry.fund_id] = min(created.get(entry.fund_id, entry.at), entry.at)
-    fund_ids = {r["id"] for r in conn.execute("SELECT id FROM categories WHERE type = ?", (FUND,))}
+    fund_ids = categorization.fund_ids(conn)
     spent = []
-    for r in conn.execute("SELECT id, plaid_id, category_id, amount_cents, date, seen_at, fund_assigned_at"
-                          " FROM transactions"):
-        category_id = moves.get(r["plaid_id"], r["category_id"])
-        if category_id in fund_ids:
+    for r in conn.execute("SELECT id, plaid_id, category_id, amount_cents, date, seen_at, fund_assigned_at,"
+                          " fund_answer FROM transactions"):
+        category_id = _counted_in(r, fund_ids, moves, fund_answers)
+        if category_id is not None:
             end_of_day = r["date"] + _END_OF_DAY
             at = min(end_of_day, r["seen_at"] or end_of_day)
             put_in = r["fund_assigned_at"] if category_id == r["category_id"] else moved_at
@@ -1284,18 +1470,37 @@ def _history(conn: sqlite3.Connection, until: str | None = None,
                   key=lambda e: (e.at, e.kind == TRANSACTION, e.seq))
 
 
+def _counted_in(tx: sqlite3.Row, fund_ids: set[int], moves: Mapping[str, int | None],
+                fund_answers: Mapping[str, str | None]) -> int | None:
+    """The Fund whose history `tx` is part of (None: none), with `moves` and
+    `fund_answers` as in `_history`: its Fund, when it draws from it (answer PAY).
+    A transaction moved into a Fund with no answer given draws (a charge from the
+    current month: see categorization.set_categories); one staying in its category
+    keeps its recorded answer."""
+    plaid_id = tx["plaid_id"]
+    category_id = moves.get(plaid_id, tx["category_id"])
+    if category_id not in fund_ids:
+        return None
+    if plaid_id in fund_answers:
+        answer = fund_answers[plaid_id]
+    else:
+        answer = tx["fund_answer"] if category_id == tx["category_id"] else PAY
+    return category_id if answer == PAY else None
+
+
 def _walk(conn: sqlite3.Connection, until: str | None = None,
           moves: Mapping[str, int | None] | None = None, steps: list["_Step"] | None = None,
-          answers: dict[tuple[int, str], tuple[str, int]] | None = None, moved_at: str = "") -> dict[int, _State]:
+          answers: dict[tuple[int, str], tuple[str, int]] | None = None, moved_at: str = "",
+          fund_answers: Mapping[str, str | None] | None = None) -> dict[int, _State]:
     """Every Fund's state (archived ones too) after its history up to `until` (None: everything so far),
-    with `moves` and `moved_at` as in `_history`. Given a `steps` list, appends what each event did to its Fund, in
+    with `moves`, `moved_at` and `fund_answers` as in `_history`. Given a `steps` list, appends what each event did to its Fund, in
     walk order (for History, #34, and the Budget page's per-month activity, #36). `answers`
     replays it with other over-target answers than the recorded ones (`_answers`; for `preview`)."""
     if answers is None:
         answers = _answers(conn)
     states = {r["id"]: _State(r["fund_target_cents"])
               for r in conn.execute("SELECT id, fund_target_cents FROM categories WHERE type = ?", (FUND,))}
-    for event in _history(conn, until, moves, moved_at):
+    for event in _history(conn, until, moves, moved_at, fund_answers):
         state = states[event.fund_id]
         before = _Step(event, state.balance_cents, state.balance_cents, state.below_zero_cents, state.kept_out_cents,
                        state.archived)

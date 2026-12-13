@@ -60,3 +60,5 @@ body { background: #f5f6f8; }
 /* Fund history dialog */
 .fund-history li { font-size: .9rem; }
 .fund-history .history-date { width: 64px; }
+/* The earlier-month question's charges: only the list scrolls when it is long, so the choices and buttons stay in view. */
+.earlier-list { max-height: 30vh; overflow-y: auto; }

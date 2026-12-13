@@ -4,7 +4,7 @@ Each category change the owner makes goes through this module, which makes
 the change and records it in one database transaction: either both happen
 or neither does. The record holds each affected transaction's prior state
 (its category, whether that was set individually, and when it was put in its
-Fund, if it was in one). A bulk change ("Also
+Fund and whether it drew from it, if it was in one). A bulk change ("Also
 apply to the N others like it") also records the saved categorization it
 created, or the category that saved categorization had before.
 
@@ -55,23 +55,29 @@ class Made:
 # --- making a change -----------------------------------------------------------
 
 def choose_category(conn: sqlite3.Connection, plaid_id: str, category_id: int, scope: str,
-                    now: datetime, overspend_ok: bool = False, past_target: str | None = None) -> Made:
+                    now: datetime, overspend_ok: bool = False, past_target: str | None = None,
+                    fund_answer: str | None = None) -> Made:
     """A category picked in a transaction's dropdown, for just this one or (scope ALL) for all like it.
 
     The Funds module previews the change first. When it would take a Fund below
     $0 it raises funds.Overspend, unless `overspend_ok` says the owner already
     said OK in the overspend popup. When it would take a Fund past its target it
     raises funds.ChangePastTarget, unless `past_target` (funds.FIT or
-    funds.RAISE) answers that. Either way nothing changes until then; the
-    change and what the owner confirmed are recorded together."""
+    funds.RAISE) answers that. When it puts charges from an earlier month in a
+    Fund it raises funds.EarlierMonth instead of asking about overspending,
+    unless `fund_answer` (funds.PAY or funds.LABEL) answers for all of them.
+    Either way nothing changes until then; the change and what the owner
+    confirmed are recorded together."""
     with db.transaction(conn):
         targets = categorization.matching_targets(conn, plaid_id) if scope == ALL else [plaid_id]
-        confirm = _checked_funds(conn, {t: category_id for t in targets}, overspend_ok, past_target, now)
+        confirm = _checked_funds(conn, {t: category_id for t in targets}, overspend_ok, past_target, now,
+                                 fund_answer)
         if scope == ALL:
-            made = _record_bulk(conn, plaid_id, categorization.apply_to_matching(conn, plaid_id, category_id, now), now)
+            made = _record_bulk(conn, plaid_id, categorization.apply_to_matching(conn, plaid_id, category_id, now,
+                                                                                 fund_answer), now)
         else:
             prior = _prior_state(conn, plaid_id)
-            categorization.set_category(conn, plaid_id, category_id, now)
+            categorization.set_category(conn, plaid_id, category_id, now, fund_answer)
             made = _record_single(conn, prior, now)
         confirm()
         return made
@@ -109,21 +115,26 @@ def use_suggestion(conn: sqlite3.Connection, plaid_id: str, now: datetime, past_
 
 
 def _checked_funds(conn: sqlite3.Connection, moves: dict[str, int | None], overspend_ok: bool | None,
-                   past_target: str | None, now: datetime) -> Callable[[], None]:
+                   past_target: str | None, now: datetime, fund_answer: str | None = None) -> Callable[[], None]:
     """Ask the Funds module what moving these transactions ({plaid_id: category
-    id, None when not a Fund}) would do. Raises funds.Overspend or
-    funds.ChangePastTarget (overspend first) while the owner has not answered.
-    `overspend_ok` None: this change does not ask about overspending (a refund
-    moved out by "+ Add category" or the suggestion; #28's banner covers it).
-    Returns what records the owner's answers; call it after making the change,
-    in the same database transaction."""
-    proposed = funds.preview(conn, moves, now)
-    if proposed.overspent and overspend_ok is False:
+    id, None when not a Fund}) would do. Raises funds.EarlierMonth (charges
+    from an earlier month going into a Fund: pay from it, or just label?) or
+    funds.Overspend, then funds.ChangePastTarget, while the owner has not
+    answered. The earlier-month question shows what paying would overspend, so
+    it replaces the overspend popup. `overspend_ok` None: this change does not
+    ask about overspending (a refund moved out by "+ Add category" or the
+    suggestion; #28's banner covers it). Returns what records the owner's
+    answers; call it after making the change, in the same database transaction."""
+    earlier = categorization.fund_answer_needed(conn, moves, now)
+    if earlier and fund_answer not in (funds.PAY, funds.LABEL):
+        raise funds.EarlierMonth(funds.earlier_month_question(conn, moves, earlier, now))
+    proposed = funds.preview(conn, moves, now, {plaid_id: fund_answer for plaid_id in earlier})
+    if proposed.overspent and overspend_ok is False and not earlier:
         raise funds.Overspend(proposed)
     past = funds.check_past_target(proposed, past_target)
 
     def confirm() -> None:
-        if overspend_ok:
+        if overspend_ok or earlier:
             funds.confirm_overspends(conn, proposed, now)
         funds.answer_past_target(conn, past, past_target, now)
     return confirm
@@ -157,9 +168,9 @@ def undo(conn: sqlite3.Connection, change_id: int, now: datetime) -> int:
                     skipped += 1
                     continue
                 conn.execute("UPDATE transactions SET category_id = ?, category_set_individually = ?, "
-                             "fund_assigned_at = ? WHERE plaid_id = ?",
+                             "fund_assigned_at = ?, fund_answer = ? WHERE plaid_id = ?",
                              (prior["category_id"], prior["category_set_individually"],
-                              prior["fund_assigned_at"], tx["plaid_id"]))
+                              prior["fund_assigned_at"], prior["fund_answer"], tx["plaid_id"]))
         if change["kind"] == BULK:
             _undo_saved_categorization(conn, change, now)
         conn.execute("UPDATE changes SET undone_at = ? WHERE id = ?", (_iso(now), change_id))
@@ -212,11 +223,12 @@ def recent_changes(conn: sqlite3.Connection, limit: int = 20) -> list[Change]:
 
 def _prior_state(conn: sqlite3.Connection, plaid_id: str) -> PriorState:
     """A transaction's category now, read before a single change."""
-    tx = conn.execute("SELECT category_id, category_set_individually, fund_assigned_at FROM transactions"
-                      " WHERE plaid_id = ?", (plaid_id,)).fetchone()
+    tx = conn.execute("SELECT category_id, category_set_individually, fund_assigned_at, fund_answer"
+                      " FROM transactions WHERE plaid_id = ?", (plaid_id,)).fetchone()
     if not tx:
         raise NotFound(f"no transaction {plaid_id}")
-    return PriorState(plaid_id, tx["category_id"], bool(tx["category_set_individually"]), tx["fund_assigned_at"])
+    return PriorState(plaid_id, tx["category_id"], bool(tx["category_set_individually"]), tx["fund_assigned_at"],
+                      tx["fund_answer"])
 
 
 def _record_single(conn: sqlite3.Connection, prior: PriorState, now: datetime) -> Made:
@@ -246,9 +258,9 @@ def _record_bulk(conn: sqlite3.Connection, plaid_id: str, change: BulkChange, no
 def _record_prior_states(conn: sqlite3.Connection, change_id: int, states: list[PriorState]) -> None:
     conn.executemany(
         "INSERT INTO change_prior_states (change_id, plaid_id, category_id, category_set_individually, "
-        "fund_assigned_at) VALUES (?, ?, ?, ?, ?)",
-        [(change_id, s.plaid_id, s.category_id, int(s.category_set_individually), s.fund_assigned_at)
-         for s in states])
+        "fund_assigned_at, fund_answer) VALUES (?, ?, ?, ?, ?, ?)",
+        [(change_id, s.plaid_id, s.category_id, int(s.category_set_individually), s.fund_assigned_at,
+          s.fund_answer) for s in states])
 
 
 def _iso(moment: datetime) -> str:

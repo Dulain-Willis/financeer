@@ -214,6 +214,24 @@ function askFundQuestion(html) {
   });
 }
 
+// A dialog with a choice to make first (the earlier-month question): its OK
+// ([data-needs-choice]) stays disabled until a radio ([data-choice]) is picked.
+// In a popup, OK answers with the chosen value (askFundQuestion reads it on click).
+document.addEventListener("change", function (event) {
+  if (!event.target.matches("input[data-choice]")) return;
+  var ok = event.target.closest(".modal-content").querySelector("[data-needs-choice]");
+  ok.disabled = false;
+  if (ok.hasAttribute("data-answer")) ok.value = event.target.value;
+});
+
+// "and N more" under a dialog's short list: show the whole list (it scrolls on its own when long).
+document.addEventListener("click", function (event) {
+  var more = event.target.closest("[data-show-more]");
+  if (!more) return;
+  more.closest(".modal-content").querySelectorAll("[data-more]").forEach(function (li) { li.classList.remove("d-none"); });
+  more.remove();
+});
+
 // htmx posts (the "Use <suggestion>" button) can get a Funds popup too: ask
 // it, then post again with the answer.
 document.addEventListener("htmx:beforeSwap", async function (event) {

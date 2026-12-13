@@ -57,6 +57,10 @@ _Avoid_: Free to spend, "checking" for the app's number
 A category that holds a set-aside part of the checking balance, such as "Car", "Christmas" or "Emergency". Transactions in it lower its balance instead of counting against a monthly budget. Nothing moves at the bank.
 _Avoid_: Sinking fund, envelope, savings
 
+**Pay from a fund** / **Just label it**:
+The owner's choice for a charge from an earlier month put in a Fund (a charge from the current month always pays from the Fund, unasked). Paid, it comes out of the Fund's money now. Just labelled, it has the Fund as its category but leaves the Fund and Available alone: it stays ordinary spending of its own month. A charge a sync puts in a Fund from an earlier month waits, labelled, for the owner's choice (a Notice). Changing its category clears the choice.
+_Avoid_: Back-fill, assign
+
 **Current fund balance**:
 How much is set aside in one Fund right now.
 _Avoid_: Fund amount

@@ -1,0 +1,70 @@
+{# Charges from earlier months going into a Fund (funds.EarlierQuestion as `dialog`): pay them from
+   the Fund's money now, or just label them? In base.html's #dialog, either
+   - the popup before a category change (no `key`; static/app.js askFundQuestion): OK posts the
+     change again with fund_answer=<the chosen radio>; it replaces the overspend popup;
+   - the "earlier" notice's dialog (`key`): a form posting answer=pay|label to /notices/earlier/<key>.
+   OK stays disabled until a choice is made; Cancel changes nothing. #}
+{% from "_dialog.html" import header, footer %}
+{% set q = dialog %}
+{% set n = q.charges | length %}
+{% set all = n + q.usual %}
+{% set fund = q.fund_name %}
+{% set title -%}
+  {%- if all == 1 %}This charge is from {{ q.months }}
+  {%- elif n == all %}These {{ n }} charges are from earlier months
+  {%- elif n == 1 %}1 of these {{ all }} charges is from an earlier month
+  {%- else %}{{ n }} of these {{ all }} charges are from earlier months{% endif -%}
+{%- endset %}
+{% if key %}
+<form id="earlier-month-form" data-row="earlier-month" method="post" action="/notices/earlier/{{ key }}"
+      hx-post="/notices/earlier/{{ key }}" hx-target="this" hx-swap="outerHTML">
+{% else %}
+<div data-row="earlier-month">
+{% endif %}
+  {{ header(title) }}
+  <div class="modal-body">
+    {% if q.usual %}
+    <p class="mb-2" data-field="usual">The {{ q.usual }} from {{ q.this_month }}
+      {{ "comes" if q.usual == 1 else "come" }} out of {{ fund }} as usual
+      {%- if q.usual_from_available_cents %} ({{ q.usual_from_available_cents | dollars }} of it from Available){% endif %}.</p>
+    {% endif %}
+    <p class="mb-1" data-field="older">
+      {%- if all == 1 %}For this one ({{ q.total_cents | dollars }}):
+      {%- elif n == 1 %}For the older one ({{ q.total_cents | dollars }}):
+      {%- else %}For the {{ n }} older ones ({{ q.total_cents | dollars }} total):{% endif -%}
+    </p>
+    {# Only the list scrolls when it is long: the choices and buttons stay in view. #}
+    <ul class="list-group mb-1 earlier-list">
+      {% for c in q.charges %}
+      <li class="list-group-item d-flex justify-content-between small py-1{% if loop.index > 3 %} d-none{% endif %}"
+          {% if loop.index > 3 %}data-more {% endif %}data-row="earlier-{{ c.plaid_id }}">
+        <span><span data-field="date">{{ c.day | short_date }}</span> &middot; <span data-field="name">{{ c.name }}</span></span>
+        <span class="amount" data-field="amount">{{ c.cents | money }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if n > 3 %}<button type="button" class="btn btn-link btn-sm p-0" data-show-more data-field="more">and {{ n - 3 }} more</button>{% endif %}
+    <div class="form-check mt-3 mb-2">
+      <input class="form-check-input" type="radio" name="answer" id="earlier-pay" value="pay" data-choice>
+      <label class="form-check-label" for="earlier-pay"><b data-field="pay">Pay from this month’s {{ fund }} money</b>
+        <div class="small text-muted" data-field="pay-detail">{{ fund }} has {{ q.balance_cents | dollars }} now
+          {%- if q.pay_from_available_cents %}: {{ q.pay_from_fund_cents | dollars }} from {{ fund }},
+          {{ q.pay_from_available_cents | dollars }} from Available.
+          {%- elif q.total_cents < 0 and n == 1 %}. This {{ q.months }} refund goes into it.
+          {%- elif q.total_cents < 0 %}. These {{ n }} add {{ (-q.total_cents) | dollars }} to it.
+          {%- elif n == 1 %}. This {{ q.months }} charge comes out of that.
+          {%- else %}. These {{ n }} charges come out of that.{% endif %}</div></label>
+    </div>
+    <div class="form-check">
+      <input class="form-check-input" type="radio" name="answer" id="earlier-label" value="label" data-choice>
+      <label class="form-check-label" for="earlier-label"><b data-field="label">Just label {{ "it" if n == 1 else "them" }}</b>
+        <div class="small text-muted" data-field="label-detail">{{ fund }} and Available don’t change.
+          {{ "It stays" if n == 1 else "They stay" }} counted as {{ q.months }} spending.</div></label>
+    </div>
+  </div>
+  {% call footer() %}
+  {%- if key %}<button type="submit" class="btn btn-primary" disabled data-needs-choice data-field="ok">OK</button>
+  {%- else %}<button type="button" class="btn btn-primary" disabled data-needs-choice data-answer name="fund_answer" value=""
+          data-field="ok">OK, categorize as {{ fund }}</button>{% endif %}
+  {%- endcall %}
+{% if key %}</form>{% else %}</div>{% endif %}

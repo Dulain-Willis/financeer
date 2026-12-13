@@ -7,7 +7,9 @@ How each posted transaction is counted (once, never netted across the two sides)
 - in an Income category: Money in (a reversal in it lowers Money in);
 - in a Spending category: that category's spending, and so Money out. Money
   coming back into it, such as a refund, lowers its spending;
-- in a Fund: Money out, net of refunds, also reported as "spent from funds".
+- in a Fund: Money out, net of refunds, also reported as "spent from funds" when
+  it drew from the Fund (a charge from an earlier month the owner only labelled
+  with the Fund is ordinary spending of its month).
   It never counts in a budget bar or the Spending budget card (the Funds
   module draws the Fund down instead);
 - with no category yet: Money in or Money out by its direction. It also shows
@@ -24,7 +26,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from financeer import categorization, db, money
-from financeer.categorization import FUND, INCOME, NEEDS_CATEGORY, SPENDING, CategoryError
+from financeer.categorization import FUND, FUND_PAY, INCOME, NEEDS_CATEGORY, SPENDING, CategoryError
 
 WARN_AT = 0.9  # a bar turns orange at 90% of its budget
 
@@ -108,13 +110,13 @@ def month_budget(conn: sqlite3.Connection, month: str) -> MonthBudget:
                    WHEN c.id IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS money_in,
           SUM(CASE WHEN c.type IN (:spending, :fund) THEN -t.amount_cents
                    WHEN c.id IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS money_out,
-          SUM(CASE WHEN c.type = :fund THEN -t.amount_cents ELSE 0 END) AS from_funds,
+          SUM(CASE WHEN c.type = :fund AND t.fund_answer = :pay THEN -t.amount_cents ELSE 0 END) AS from_funds,
           SUM({NEEDS_CATEGORY}) AS needs_count,
           SUM(CASE WHEN {NEEDS_CATEGORY} THEN abs(t.amount_cents) ELSE 0 END) AS needs_cents
         FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
         WHERE t.pending = 0 AND substr(t.date, 1, 7) = :month
         """.format(NEEDS_CATEGORY=NEEDS_CATEGORY),
-        {"income": INCOME, "spending": SPENDING, "fund": FUND, "month": month}).fetchone()
+        {"income": INCOME, "spending": SPENDING, "fund": FUND, "pay": FUND_PAY, "month": month}).fetchone()
     pending = conn.execute("SELECT COUNT(*) FROM transactions WHERE pending = 1 AND substr(date, 1, 7) = ?",
                            (month,)).fetchone()[0]
     spent = {r["category_id"]: -r["total"] for r in conn.execute(
