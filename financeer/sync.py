@@ -141,16 +141,17 @@ def _upsert(conn: sqlite3.Connection, tx: PlaidTransaction, now: datetime) -> No
 
 def _carry_over_from_pending(conn: sqlite3.Connection, posted_id: str, pending_id: str) -> None:
     """Give the posted transaction the owner fields of the pending one it replaces
-    (with when it was put in its Fund), and the moment the pending one was first
-    seen: it keeps its place in a Fund's history."""
+    (with when it was put in its Fund and whether it draws from it), and the
+    moment the pending one was first seen: it keeps its place in a Fund's history."""
     conn.execute(
         """
         UPDATE transactions
         SET category_id = pending.category_id,
             category_set_individually = pending.category_set_individually,
             fund_assigned_at = pending.fund_assigned_at,
+            fund_answer = pending.fund_answer,
             note = pending.note
-        FROM (SELECT category_id, category_set_individually, fund_assigned_at, note
+        FROM (SELECT category_id, category_set_individually, fund_assigned_at, fund_answer, note
               FROM transactions WHERE plaid_id = ?) AS pending
         WHERE plaid_id = ? AND transactions.category_id IS NULL AND transactions.note = ''
         """,
